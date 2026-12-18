@@ -101,6 +101,8 @@ resolve the question.
 
 ## Rust provider experiment
 
+Use the [stock Tobii DLL probe](TOBII-PROBE.md) to compare the Windows baseline with provider discovery under Proton.
+
 The native [TCP example](../examples/tobii_provider.rs) handles discovery,
 device metadata, display geometry and a software availability event on loopback.
 It advertises the reference stream catalog for compatibility but does not
