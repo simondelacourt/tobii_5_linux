@@ -6,6 +6,22 @@ Record date, build revision, input source, output interface, desktop, display sc
 
 Initial reference environment: Bazzite GNOME, native Steam, ETS2 app ID 227300, Proton 10 and a 5120 × 2160 display at 125%. The prototype uses an existing udev rule and OpenTrack inside the prefix. Repeat packaging tests on a clean environment to avoid relying on either.
 
+## Driving benchmark
+
+Use the familiar Windows Tobii driving experience as the reference. Record driver feedback or observations from normal gameplay, without acquiring or analyzing proprietary binaries. Keep the same seating distance, cab view and field of view across comparisons. If a Windows comparison is unavailable, mark similarity unverified.
+
+| Check | ETS2 · 227300 | ATS · 270880 |
+| --- | --- | --- |
+| Native synthetic input reaches the cab via Proton | Untested | Untested |
+| Flatpak works without tracker binaries inside Proton | Untested | Untested |
+| Normal Steam launch restores the right profile | Untested | Untested |
+| Both mirrors reachable comfortably, no abrupt acceleration or drifting at rest | Untested | Untested |
+| Dashboard glance and return to road feel natural | Untested | Untested |
+| Wheel pause and recenter work while steering and pedals remain usable | Untested | Untested |
+| Game restart, USB reconnect and clean removal | Untested | Untested |
+
+Hold a fixed turn for five seconds. The camera must settle and stay there without continuing to pan. Compare small and large turns, time to settle, overshoot, center drift and left/right symmetry. Record which settings need adjustment to match the reference. Test switching games with distinct sensitivities and confirm settings remain independent.
+
 ## Cab direction and direct delivery
 
 Park the truck in daylight with both mirrors visible. Keep the same seat, camera and game settings across runs. Back up existing integration settings before testing. First observe the prototype, then fully close OpenTrack before testing direct output.
@@ -18,7 +34,7 @@ Park the truck in daylight with both mirrors visible. Keep the same seat, camera
 | Return to neutral | No residual tilt, sideways motion or zoom |
 | Move only the eyes | Camera stays still |
 
-For direct output, inject 0°, ±20° yaw and ±10° pitch separately, holding each for two seconds with neutral between steps. Compare the command, helper receipt and cab. Log which sign moves which way. Do not infer this from the front-facing octopus. Verify a second launch without any standalone OpenTrack process.
+For direct output, inject 0°, ±20° yaw and ±10° pitch separately, holding each for two seconds with neutral between steps. Compare commanded angles, native device events and cab movement. Log which sign moves which way. Do not infer this from the front-facing octopus. Verify a second launch with no OpenTrack, tracker DLL or Windows tracker process. Confirm only native Linux tracker components are installed. Repeat with Steam Input enabled and disabled.
 
 ## Synthetic regression cases
 
@@ -42,6 +58,12 @@ For the first comparison, use the prototype's 250 ms hold and 120°/s return spe
 3. Preview mirror checks and dashboard movement. Let the driver confirm or retry. Verify that restarting retains sensitivity and inversion and allows recentering after a seat change.
 4. Keep optional nine-point **gaze** calibration separate. Looking at dots with only the eyes cannot establish comfortable head rotation or in-game direction.
 5. Check every control on a 5K display and a standard 1080p display. Verify keyboard navigation, cancellation, readable labels, and no clipped controls.
+
+## Rust build checks
+
+1. Start from a clean checkout with no Zig compiler, Zig cache, TobiiArgus checkout or prebuilt prototype components. Build the tracker and its game output from source for Linux only. Run the Rust tests, including synthetic pose replay.
+2. Review Cargo dependencies, build scripts, Flatpak sources and bundled binaries for Zig tools or artifacts. Record the source and licence of each required native library. A missing compiler alone cannot rule out prebuilt Zig code.
+3. Build the Flatpak from that checkout. On a clean host, confirm live tracking works with no prototype daemon, socket or settings. Repeat the cab direction and recovery tests.
 
 ## Clean installation
 

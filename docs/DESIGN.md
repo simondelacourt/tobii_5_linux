@@ -2,9 +2,9 @@
 
 ## First run
 
-Use [Boxflat](https://github.com/Lawstorant/boxflat) as a reference for a device-focused Linux application. Start with one tracker and one supported game. Show the connection status, a live orientation preview, **Center head**, and a tracking switch. Report separately whether the device is providing frames and whether the game has connected. A waiting game should never look like a broken tracker.
+Use [Boxflat](https://github.com/Lawstorant/boxflat) as a reference for a device-focused Linux application. Start with one tracker and two supported games. Show the connection status, a live orientation preview, **Center head**, and a tracking switch. Report separately whether the device is providing frames and whether the game is running. Distinguish availability of the input device from confirmed camera movement. A waiting game should never look like a broken tracker.
 
-Detect ETS2 in native Steam. Explain and request any necessary device or game access once. Keep the existing Steam launch options and input settings intact. If setup fails, explain which step failed and offer retry or undo. No manual port selection, prefix browsing or OpenTrack profiles in the normal flow.
+Detect ETS2 (227300) and ATS (270880) independently in native Steam. Remember each game’s sensitivity and bindings. Load the matching profile on launch and restore it after a game restart. Explain and request any necessary device or game access once. Keep the existing Steam launch options and input settings intact. If setup fails, explain which step failed and offer retry or undo. No manual port selection, prefix browsing or OpenTrack profiles in the normal flow.
 
 ## What we know
 
@@ -29,6 +29,29 @@ Compare two inputs using the same scripted movements.
 
 Select the simplest input that passes the cab checks. If neither passes, document the failure before committing to a tracking library.
 
+## Native Linux game integration
+
+Run all tracker processes on Linux, including the component that delivers movement. Only Steam launches the Windows games under Proton. Ship no Windows executable or DLL, install no tracker components into either prefix and require no Wine, Protontricks or OpenTrack setup from drivers.
+
+First test a virtual joystick with two absolute axes via [Linux uinput](https://docs.kernel.org/input/uinput.html). Check that Steam and Proton expose it consistently to each game. Prefer in-game camera bindings. If they cannot express absolute head rotation, investigate [SCS input mappings](https://modding.scssoft.com/wiki/Documentation/Engine/Advanced_input_configuration) with explicit opt-in, backup and undo. Never replace a complete controls profile. Reading or updating a game-owned configuration file is separate from installing code into the prefix.
+
+This route is unproven. Check axis centering, Steam Input interference, controller order, wheel and pedal coexistence, and sandbox permissions. Access to the tracker does not grant virtual input access. If the route needs broad permissions or cannot preserve absolute camera movement, document the blocker and evaluate another native interface before promising compatibility. Do not silently introduce a Proton helper.
+
+## Windows experience reference
+
+Use [Tobii’s ETS2 settings guide](https://help.tobii.com/hc/en-us/articles/360007831254-Euro-Truck-Simulator-2) and [shared ETS2 and ATS release notes](https://help.tobii.com/hc/en-us/articles/360003707317-Patch-notes-for-ETS2-and-ATS) as behavioral references. The goal is predictable driving with minimal setup. Access to the games’ proprietary Tobii menus is unverified and unnecessary for the first release.
+
+Start with head-only operation. Guide the driver through neutral position and comfortable left, right, up and down turns. Provide a small stable zone near center, progressive rotation toward the mirrors and a comfortable limit. Let drivers adjust horizontal and vertical sensitivity independently. Put curve parameters behind advanced controls. Expose pause and recenter on assignable wheel buttons or keys without taking over steering controls. Keep optional gaze calibration separate.
+
+## Implementation policy
+
+Use Rust for all project-owned executable code, including research probes, replay tools, USB transport, protocol decoding, pose estimation, calibration, settings, Steam discovery, the UI and the Linux input adapter. Use Cargo for builds and tests. Keep packaging and desktop metadata declarative.
+
+- Prefer Rust libraries. Use Rust bindings for platform facilities such as GTK4, Libadwaita and Windows APIs. Isolate unsafe calls at the boundary.
+- If a native dependency is needed, document its purpose, licence, packaging cost and the Rust alternatives considered. Apply this review to inference runtimes as well. Keep model assets and their licences separate from the inference code.
+- Exclude Zig from the toolchain, dependencies, tests and shipped artifacts. This includes precompiled libraries, WebAssembly, build scripts and background services. A Rust wrapper around the current driver would still require Zig-produced code.
+- Use the prototype as optional evidence. Generate test inputs in Rust and verify behavior against hardware and the game. Preserve attribution and review licences for any derived work, regardless of language.
+
 ## Proposed Rust architecture
 
 Keep the first proof small. Split crates when tests or platform boundaries justify it.
@@ -36,14 +59,14 @@ Keep the first proof small. Split crates when tests or platform boundaries justi
 1. A synthetic source and a live source produce timestamped samples with validity. Keep raw images and gaze coordinates out of the game interface.
 2. The pose estimator produces angles in degrees. Use positive right and up internally. Convert signs once at the output boundary after verifying the game. Preserve invalid data as missing.
 3. Apply centering, dead zones, smoothing and response curves once. Use elapsed time for blink handling. A separate timeout must detect a silent source even when callbacks stop.
-4. Deliver poses to a game adapter. Retain the prototype's UDP format for comparisons. Investigate a minimal helper built from source inside the game's Proton environment. Verify which FreeTrack or TrackIR interface ETS2 actually consumes. Review the [OpenTrack protocol implementation](https://github.com/opentrack/opentrack/tree/master/proto-ft) and [Wine integration](https://github.com/opentrack/opentrack/tree/master/proto-wine) before selecting code to reuse.
-5. GTK4 and Libadwaita present status and controls. The tracking loop must keep running when the window is minimized. Stop the helper and release USB when tracking stops.
+4. Send camera movement through a native Linux output adapter. Keep UDP as an optional diagnostic path. Validate the game boundary below before selecting the release adapter.
+5. Rust bindings for GTK4 and Libadwaita present status and controls. The tracking loop must keep running when the window is minimized. Return to neutral and release virtual input and USB when tracking stops.
 
-A Rust helper compiled for Proton is an option. No separate OpenTrack application, downloaded Tobii binaries, proprietary SDK, firmware extraction or game executable modifications. Keep the known working prototype available for comparison.
+No separate OpenTrack application, downloaded Tobii binaries, proprietary SDK, firmware extraction or game executable modifications. Keep the known working prototype available for comparison.
 
 ## Packaging and publication
 
-Test the [Flatpak USB portal](https://docs.flatpak.org/en/latest/sandbox-permissions.html#usb-portal) against the actual device and chosen Rust USB library. Verify permissions on a clean host. The development machine already has a device-specific udev rule. Document any unavoidable host setup and request only the access needed. Verify Steam discovery, helper installation and removal under the sandbox before promising one-click installation.
+Test the [Flatpak USB portal](https://docs.flatpak.org/en/latest/sandbox-permissions.html#usb-portal) against the actual device and chosen Rust USB library. Verify permissions on a clean host. The development machine already has a device-specific udev rule. Document any unavoidable host setup and request only the access needed. Verify Steam discovery, input creation and removal under the sandbox before promising one-click installation.
 
 Track origin, revision, licence, modifications and redistribution evidence for code, protocols, models and assets. Review [TobiiArgus GPL terms](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux/blob/deeb856d542e4c4d31bbf066462c514a71d89d0c/LICENSE) and [OpenTrack component notices](https://github.com/opentrack/opentrack/blob/master/OPENTRACK-LICENSING.txt) individually. Record uncertainties before reuse. Use [GPL-3.0-only](../LICENSE) for project-owned code and documentation. Follow the [attribution checklist](../ATTRIBUTION.md) before importing or porting material.
 
