@@ -35,6 +35,7 @@ jobs:
           test -s "docs/releases/$GITHUB_REF_NAME.md"
       - name: Install build dependencies
         run: |
+          rustup component add rust-src
           apt-get update
           apt-get install -y --no-install-recommends flatpak desktop-file-utils libgtk-4-dev libusb-1.0-0-dev pkg-config
       - name: Test Rust workspace and GTK app

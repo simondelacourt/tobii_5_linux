@@ -28,7 +28,7 @@ Run [convert_model.py](camera/models/convert_model.py) in a temporary directory 
 
 ## Rust receiver experiment
 
-The NPClient frame layout, angle scaling, exported function declarations and fixed-size checksum in `bridge/src/frame.rs` and `bridge/src/lib.rs` were implemented on 2026-12-18 with reference to [uglyDwarf’s LinuxTrack client](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/wine_bridge/client/NPClient_main.c) and the [OpenTrack adaptation](https://github.com/opentrack/opentrack/blob/04a6ea003dc4613c8416e8fe261c73f3911c617e/contrib/npclient/npclient.c). The Rust checksum handles only the 68-byte pose frame. The transport is a new loopback protocol. No vendor binary, signature table or game key was incorporated.
+The NPClient frame layout, angle scaling, exported function declarations and fixed-size checksum in `bridge/src/frame.rs` and `bridge/src/lib.rs` were implemented on 2026-12-18 with reference to [uglyDwarf’s LinuxTrack client](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/wine_bridge/client/NPClient_main.c) and the [OpenTrack adaptation](https://github.com/opentrack/opentrack/blob/04a6ea003dc4613c8416e8fe261c73f3911c617e/contrib/npclient/npclient.c). The Rust checksum handles only the 68-byte pose frame. The transport is a new loopback protocol. The two fixed NP_GetSignature text fields in bridge/src/lib.rs reproduce the output of the linked OpenTrack source (lines 380–464), including its EyeControl Technologies notices. They are protocol constants. No vendor binary or game key was used. Review redistribution of these fields before publishing.
 
 LinuxTrack credits uglyDwarf, copyright 2015. See the [MIT notice](bridge/LinuxTrack-LICENSE.md) and [OpenTrack module credits](bridge/README-CREDIT.txt). LinuxTrack’s client header identifies historical use of winedump. Our experiment used published source and did not download or analyze Windows binaries. Review provenance and distribution terms before shipping a game adapter.
 
@@ -46,3 +46,24 @@ For each reused component, record the upstream URL, exact revision, source and d
 Treat a direct Rust translation as derived work. Keep the upstream notices in the relevant files and mark modifications. General acknowledgements here cannot replace required notices. If the Zig prototype is distributed separately, provide its actual modified source and corresponding build instructions with that distribution.
 
 Before a release, verify credits in the application and packaged licences, and make the complete corresponding source and build scripts for the shipped version available alongside the download.
+
+## Optional discovery experiment
+
+The request header layout in `examples/tobii_discovery.rs` was informed by
+[njmill and contributors' middleware source](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/app/tobii-middleware-spy.py)
+([Apache-2.0](camera/LICENSE-ttp)). The Rust check uses synthetic tests and
+includes no captured reply data. See [the experiment](docs/TOBII.md).
+
+## Experimental Tobii provider
+
+Rust ports by Headway, adapted on 2026-12-18 from njmill and the tobii-linux
+contributors at revision `4f3c94f09dc82d900e105f39e1fde34ad0fc3c17`.
+The [Apache 2.0 licence](camera/LICENSE-ttp) in this tree matches the upstream
+licence byte for byte.
+
+- [TCP middleware](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/app/tobii-middleware-spy.py) informed `examples/tobii_provider.rs`. We generate metadata, dimensions, and availability events from typed fields. No raw captures, gaze stream, packet logs or hardware serials are bundled.
+- [Wine provider](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-middleware-pipe-spy.c) informed `bridge/src/sesp.rs` and `bridge/src/bin/headway-provider.rs`. We use bounded buffers, correct overlapping table and display fields, replace upstream identifiers with a synthetic ID, omit pipe scanning and use Headway’s loopback poses with neutral timeout.
+- [Wine bridge lifecycle](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/runtime/wine_bridges.py) informed the use of the matching Wine runner and prefix. The experimental helper serves one prefix. No automatic process scanning is included.
+
+Upstream documents prior binary analysis. Headway used published source and
+original synthetic tests. We did not download or inspect proprietary binaries.

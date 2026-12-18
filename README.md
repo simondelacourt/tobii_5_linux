@@ -4,7 +4,7 @@
 
 A native Linux head-tracking utility for flight, racing, driving and other simulators. Connect a Tobii Eye Tracker 5, center your head and tune movement once. The default profile works independently of game discovery.
 
-**Experimental.** The [Rust and GTK4 app](concept/README.md) supports simulation and live Tobii Eye Tracker 5 infrared input on Linux. It estimates yaw and pitch without Zig or OpenTrack. In-game accuracy and clean installation still need testing. The [Linux joystick probe](joystick/README.md) is a separate synthetic experiment.
+**Experimental.** The [Rust and GTK4 app](concept/README.md) supports live Tobii Eye Tracker 5 infrared input on Linux. It estimates yaw and pitch without Zig or OpenTrack. In-game accuracy and clean installation still need testing. The [Linux joystick probe](joystick/README.md) is a separate synthetic experiment.
 
 Keep the familiar movement of Tobii Extended View on Windows as a reference. Test native output across a flight simulator, Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS). Games may run through Proton. The tracker stays on Linux. See the [compatibility checks](docs/TESTING.md#cross-game-compatibility).
 
@@ -12,7 +12,7 @@ Flathub is the planned home for installation and updates. Download **Headway.fla
 
 ## Proton bridge experiment
 
-The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. No game installation is available yet.
+The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. Development builds with a **Games** button include [opt-in setup for individual Proton games](concept/README.md#game-output). The first release candidate lacks this feature.
 
 ## Test camera movement
 

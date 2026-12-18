@@ -2,12 +2,16 @@ use gtk::glib;
 use std::path::Path;
 
 pub const PRESETS: usize = 3;
-const KEYS: [&str; 3] = ["horizontal", "vertical", "dead-zone"];
+const INVERT_KEYS: [&str; 2] = ["invert-yaw", "invert-pitch"];
+const DEFAULT_INVERT: [bool; 2] = [true, true];
+const KEYS: [&str; 5] = ["horizontal", "vertical", "dead-zone", "curve", "smoothing"];
+pub const LIMITS: [(f64, f64); 5] = [(10., 100.), (10., 100.), (0., 30.), (0., 100.), (0., 100.)];
 
 #[derive(Debug, PartialEq)]
 pub struct Profile {
     pub name: String,
-    pub values: [f64; 3],
+    pub invert: [bool; 2],
+    pub values: [f64; 5],
 }
 
 pub struct Profiles {
@@ -18,12 +22,13 @@ pub struct Profiles {
 impl Default for Profiles {
     fn default() -> Self {
         let items = [
-            ("Default profile", [60., 50., 6.]),
-            ("Gentle", [40., 35., 10.]),
-            ("Responsive", [85., 72., 3.]),
+            ("Default profile", [60., 50., 6., 50., 45.]),
+            ("Gentle", [40., 35., 10., 75., 70.]),
+            ("Responsive", [85., 72., 3., 20., 20.]),
         ]
         .map(|(name, values)| Profile {
             name: name.into(),
+            invert: DEFAULT_INVERT,
             values,
         })
         .into();
@@ -61,16 +66,30 @@ impl Profiles {
             let group = group.as_str();
             let name = file.string(group, "name")?.to_string();
             profiles.validate(&name)?;
-            let mut values = [0.; 3];
+            let mut values = profiles.items[0].values;
             for (i, key) in KEYS.iter().enumerate() {
+                if i >= 3 && !file.has_key(group, key)? {
+                    continue;
+                }
                 let v = file.double(group, key)?;
-                let valid = if i == 2 { 0.0..=30. } else { 10.0..=100. };
+                let (min, max) = LIMITS[i];
+                let valid = min..=max;
                 if !valid.contains(&v) {
                     return Err("Invalid slider value".into());
                 }
                 values[i] = v;
             }
-            profiles.items.push(Profile { name, values });
+            let mut invert = DEFAULT_INVERT;
+            for (i, key) in INVERT_KEYS.iter().enumerate() {
+                if file.has_key(group, key)? {
+                    invert[i] = file.boolean(group, key)?;
+                }
+            }
+            profiles.items.push(Profile {
+                name,
+                values,
+                invert,
+            });
         }
         let active = file.string("Settings", "active")?;
         profiles.selected = profiles
@@ -87,6 +106,9 @@ impl Profiles {
         for (i, p) in self.items.iter().enumerate().skip(PRESETS) {
             let group = format!("Profile {i}");
             file.set_string(&group, "name", &p.name);
+            for (key, value) in INVERT_KEYS.iter().zip(p.invert) {
+                file.set_boolean(&group, key, value);
+            }
             for (key, value) in KEYS.iter().zip(p.values) {
                 file.set_double(&group, key, value);
             }
@@ -109,11 +131,13 @@ mod tests {
         for name in ["Flight [A]", "My seat"] {
             profiles.items.push(Profile {
                 name: name.into(),
+                invert: DEFAULT_INVERT,
                 values: profiles.items[0].values,
             });
         }
         profiles.selected = 4;
-        profiles.items[4].values[0] = 42.;
+        profiles.items[4].values = [42., 80., 6., 0., 92.];
+        profiles.items[4].invert = [false, true];
         profiles.save(&path).unwrap();
         let loaded = Profiles::load(&path).unwrap();
         assert_eq!(loaded.selected, 4);
@@ -121,6 +145,16 @@ mod tests {
         assert_eq!(loaded.items[..3], Profiles::default().items[..]);
         assert!(loaded.validate("  my SEAT ").is_err());
         assert!(loaded.validate(" ").is_err());
+        let old = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("curve=") && !l.starts_with("smoothing="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, old).unwrap();
+        let upgraded = Profiles::load(&path).unwrap();
+        assert_eq!(upgraded.items[4].values, [42., 80., 6., 50., 45.]);
+        assert_eq!(upgraded.items[4].invert, [false, true]);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

@@ -82,11 +82,16 @@ pub unsafe extern "system" fn NP_GetData(out: *mut Frame) -> i32 {
     }
     let mut result = Frame::new(0, None);
     let status = with_state(|s| {
-        let angles = s.receiver.as_mut().and_then(Receiver::poll).map(|p| {
-            (
-                (p.yaw - s.center.0).clamp(-180., 180.),
-                (p.pitch - s.center.1).clamp(-90., 90.),
-            )
+        // A polling gap can leave only expired packets queued. Returning
+        // disabled here can make a game stop polling the device permanently.
+        // Keep transmission active but never replay a stale or centered offset.
+        let angles = s.receiver.as_mut().map(|receiver| {
+            receiver.poll().map_or((0., 0.), |p| {
+                (
+                    (p.yaw - s.center.0).clamp(-180., 180.),
+                    (p.pitch - s.center.1).clamp(-90., 90.),
+                )
+            })
         });
         s.frame = s.frame.wrapping_add(1);
         result = Frame::new(s.frame, angles);
@@ -111,17 +116,26 @@ pub unsafe extern "system" fn NP_QueryVersion(out: *mut u16) -> i32 {
     0
 }
 
-// This prototype deliberately has no vendor signature or per-game encryption.
+/// Fixed NPClient protocol strings from OpenTrack's NP_GetSignature.
+/// See ATTRIBUTION.md for the source revision and notices.
+///
 /// # Safety
 /// Caller must supply two writable 200-byte signature fields.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn NP_GetSignature(out: *mut u8) -> i32 {
-    if !out.is_null() {
-        unsafe {
-            out.write_bytes(0, 400);
-        }
+    if out.is_null() {
+        return 1;
     }
-    1
+    const CLIENT: &[u8] = b"precise head tracking\n put your head into the game\n now go look around\n\n Copyright EyeControl Technologies";
+    const PROVIDER: &[u8] = b"hardware camera\n software processing data\n track user movement\n\n Copyright EyeControl Technologies";
+    // SAFETY: both identifiers fit within their zero-padded fields.
+    unsafe {
+        out.write_bytes(0, 400);
+        out.copy_from_nonoverlapping(CLIENT.as_ptr(), CLIENT.len());
+        out.add(200)
+            .copy_from_nonoverlapping(PROVIDER.as_ptr(), PROVIDER.len());
+    }
+    0
 }
 
 #[unsafe(no_mangle)]

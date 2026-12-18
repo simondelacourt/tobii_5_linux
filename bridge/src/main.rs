@@ -9,6 +9,7 @@ use frame::Frame;
 unsafe extern "system" {
     fn NP_StartDataTransmission() -> i32;
     fn NP_StopDataTransmission() -> i32;
+    fn NP_GetSignature(out: *mut u8) -> i32;
     fn NP_QueryVersion(out: *mut u16) -> i32;
     fn NP_GetData(out: *mut Frame) -> i32;
     fn NP_ReCenter() -> i32;
@@ -63,11 +64,21 @@ fn check() -> u32 {
     let mut frame = Frame::default();
     // SAFETY: the DLL uses the same fixed-size version and frame layouts.
     unsafe {
+        let mut signature = [255u8; 400];
+        if NP_GetSignature(signature.as_mut_ptr()) != 0
+            // FNV-1a of both complete fields from the independent OpenTrack reference.
+            || signature.iter().fold(0x811c9dc5u32, |acc, &byte| {
+                (acc ^ u32::from(byte)).wrapping_mul(16777619)
+            }) != 0xf5c8b2e8
+        {
+            return 16;
+        }
+        log("IDENTIFIED\n");
         if NP_QueryVersion(&mut version) != 0 || version != 0x500 || NP_StartDataTransmission() != 0
         {
             return 1;
         }
-        if NP_GetData(&mut frame) != 1 || frame.status != 1 || frame.yaw != 0. || frame.pitch != 0.
+        if NP_GetData(&mut frame) != 0 || frame.status != 0 || frame.yaw != 0. || frame.pitch != 0.
         {
             return 2;
         }
@@ -84,7 +95,7 @@ fn check() -> u32 {
             (0., 0.),
         ];
         let mut step = 0;
-        let mut active = false;
+
         for _ in 0..4000 {
             Sleep(10);
             let status = NP_GetData(&mut frame);
@@ -92,57 +103,8 @@ fn check() -> u32 {
                 return 3;
             }
             if status != 0 {
-                if frame.pitch != 0. || frame.yaw != 0. {
-                    return 4;
-                }
-                if step == expected.len() {
-                    log("STALE NEUTRAL\n");
-                    if NP_StopDataTransmission() != 0 || NP_StartDataTransmission() != 0 {
-                        return 5;
-                    }
-                    if NP_GetData(&mut frame) != 1 {
-                        return 6;
-                    }
-                    log("RESTARTED\n");
-                    for _ in 0..1000 {
-                        Sleep(10);
-                        if NP_GetData(&mut frame) == 0 && frame.yaw > 1000. {
-                            if NP_ReCenter() != 0 || NP_GetData(&mut frame) != 0 || frame.yaw != 0.
-                            {
-                                return 7;
-                            }
-                            log("RECENTERED\n");
-                            // Move away from the new center, then lose the stream.
-                            let mut turned = false;
-                            for _ in 0..500 {
-                                Sleep(10);
-                                if NP_GetData(&mut frame) == 0 {
-                                    if frame.yaw < -1000. && !turned {
-                                        log("TURNED\n");
-                                        turned = true;
-                                    }
-                                } else if turned
-                                    && frame.yaw == 0.
-                                    && frame.pitch == 0.
-                                    && frame.status == 1
-                                {
-                                    log("DROPOUT NEUTRAL\n");
-                                    return 0;
-                                } else {
-                                    return 14;
-                                }
-                            }
-                            return 15;
-                        }
-                    }
-                    return 8;
-                }
-                if active {
-                    return 9;
-                }
-                continue;
+                return 4;
             }
-            active = true;
             let matches = |(yaw, pitch): (f32, f32)| {
                 (frame.yaw * 180. / 16383. - yaw).abs() < 0.01
                     && (frame.pitch * 180. / 16383. - pitch).abs() < 0.01
@@ -150,6 +112,61 @@ fn check() -> u32 {
             if step < expected.len() && matches(expected[step]) {
                 step += 1;
                 log("POSE OK\n");
+                if step == expected.len() {
+                    // Simulate Alt-Tab. The sender continues for another two
+                    // seconds, so the first resumed poll has a stale backlog.
+                    Sleep(2800);
+                    for _ in 0..5 {
+                        if NP_GetData(&mut frame) != 0
+                            || frame.status != 0
+                            || frame.yaw != 0.
+                            || frame.pitch != 0.
+                            || frame.checksum != frame.calculate()
+                        {
+                            return 5;
+                        }
+                    }
+                    log("POLL RESUMED\n");
+                    for _ in 0..500 {
+                        Sleep(10);
+                        if NP_GetData(&mut frame) != 0 || frame.status != 0 {
+                            return 6;
+                        }
+                        if frame.yaw > 1000. {
+                            if NP_ReCenter() != 0 || NP_GetData(&mut frame) != 0 || frame.yaw != 0.
+                            {
+                                return 7;
+                            }
+                            log("RECENTERED\n");
+                            let mut turned = false;
+                            for _ in 0..500 {
+                                Sleep(10);
+                                if NP_GetData(&mut frame) != 0 || frame.status != 0 {
+                                    return 8;
+                                }
+                                if !turned && frame.yaw < -1000. {
+                                    log("TURNED\n");
+                                    turned = true;
+                                } else if turned && frame.yaw == 0. && frame.pitch == 0. {
+                                    log("DROPOUT NEUTRAL\n");
+                                    if NP_StopDataTransmission() != 0
+                                        || NP_GetData(&mut frame) != 1
+                                        || frame.status != 1
+                                        || NP_StartDataTransmission() != 0
+                                        || NP_GetData(&mut frame) != 0
+                                        || frame.status != 0
+                                    {
+                                        return 9;
+                                    }
+                                    log("RESTARTED\n");
+                                    return 0;
+                                }
+                            }
+                            return 15;
+                        }
+                    }
+                    return 14;
+                }
             } else if step == 0 || !matches(expected[step - 1]) {
                 return 10;
             }

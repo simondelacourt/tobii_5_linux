@@ -6,16 +6,33 @@ use crate::{
 use std::{
     io,
     net::{Ipv4Addr, UdpSocket},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub struct Sender(UdpSocket);
+pub struct Sender(UdpSocket, Option<Instant>);
 
 impl Sender {
     pub fn open() -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
-        Ok(Self(socket))
+        Ok(Self(socket, None))
+    }
+
+    pub fn connected(&mut self) -> bool {
+        let mut buf = [0; 5];
+        for _ in 0..32 {
+            let Ok((len, peer)) = self.0.recv_from(&mut buf) else {
+                break;
+            };
+            if peer.port() == PORT
+                && peer.ip() == Ipv4Addr::LOCALHOST
+                && &buf[..len] == crate::wire::ACK
+            {
+                self.1 = Some(Instant::now());
+            }
+        }
+        self.1
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(750))
     }
 
     pub fn send(&self, pose: Pose) -> io::Result<()> {

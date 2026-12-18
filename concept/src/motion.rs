@@ -1,73 +1,91 @@
 use crate::live::Live;
-use head_motion::{MAX_PITCH, MAX_YAW, Pose, screen_response, sender::Sender, test_sequence};
+use head_motion::{MAX_PITCH, MAX_YAW, Pose, screen_response, sender::Sender};
 use std::{io, time::Instant};
 
 #[derive(Default)]
 pub struct Motion {
     pub live: Option<Live>,
-    pub test: Option<Instant>,
     pub sender: Option<Sender>,
     pub error: Option<String>,
     pub last: Pose,
+    pub was_connected: bool,
+    pub game_connected: bool,
     transmitting: bool,
+    response: Response,
 }
 
 impl Motion {
+    pub fn reset_response(&mut self) {
+        self.response = Response::default();
+    }
+
     pub fn stop(&mut self) {
+        self.reset_response();
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Pose::default());
         }
         self.transmitting = false;
+        self.game_connected = false;
+        self.was_connected = false;
     }
 
     pub fn tick(
         &mut self,
-        drag: (f64, f64),
-        profile: [f64; 3],
+        [sx, sy, zone, curve, smoothing]: [f64; 5],
+        invert: [bool; 2],
         paused: bool,
     ) -> io::Result<String> {
-        let (mut pose, available, mut state) = match &mut self.live {
+        let profile = [sx, sy, zone];
+        let shape = |v| softened(v, zone / 100., curve / 100.);
+        let (pose, available, mut state) = match &mut self.live {
             Some(Live::Infrared(camera)) => match camera.poll()? {
-                Some([x, y]) => (camera_response(x, y, profile), true, "Tracking".to_string()),
+                Some([x, y]) => (
+                    camera_response(shape(x), shape(y), profile),
+                    true,
+                    "Tracking".to_string(),
+                ),
                 None => (Pose::default(), false, "Looking for face".into()),
             },
             Some(Live::External(feed)) => match feed.poll()? {
                 Some(p) => (
-                    screen_response(p.yaw / MAX_YAW, -p.pitch / MAX_PITCH, profile),
+                    screen_response(shape(p.yaw / MAX_YAW), shape(-p.pitch / MAX_PITCH), profile),
                     true,
                     "UDP input".into(),
                 ),
                 None => (Pose::default(), false, "Waiting for UDP".into()),
             },
-            None => (
-                screen_response(drag.0, drag.1, profile),
-                true,
-                "Preview".into(),
-            ),
+            None => (Pose::default(), false, "Tracker off".into()),
         };
-        if let Some(start) = self.test {
-            let mut elapsed = start.elapsed();
-            let step = test_sequence().find(|(hold, _)| {
-                if elapsed < *hold {
-                    true
-                } else {
-                    elapsed -= *hold;
-                    false
-                }
-            });
-            if let Some((_, target)) = step {
-                pose = target;
-                state = "Test".into();
-            } else {
-                self.test = None;
-            }
-        }
-        self.last = if paused { Pose::default() } else { pose };
-        if let Some(sender) = &self.sender {
+        self.last = if paused || !available {
+            self.reset_response();
+            Pose::default()
+        } else {
+            self.response.update(pose, smoothing, Instant::now())
+        };
+        if let Some(sender) = &mut self.sender {
+            self.game_connected = sender.connected();
+            self.was_connected |= self.game_connected;
             if !paused && available {
-                sender.send(self.last)?;
+                sender.send(Pose {
+                    yaw: if invert[0] {
+                        -self.last.yaw
+                    } else {
+                        self.last.yaw
+                    },
+                    pitch: if invert[1] {
+                        -self.last.pitch
+                    } else {
+                        self.last.pitch
+                    },
+                })?;
                 self.transmitting = true;
-                state.push_str(" · Sending");
+                state.push_str(if self.game_connected {
+                    " · Game connected"
+                } else if self.was_connected {
+                    " · No game response"
+                } else {
+                    " · Waiting for game"
+                });
             } else if self.transmitting {
                 sender.send(Pose::default())?;
                 self.transmitting = false;
@@ -99,4 +117,97 @@ fn turns_beyond_calibration_still_move() {
     assert_eq!(pose(0.05), Pose::default());
     assert!(pose(1.3).yaw > pose(1.).yaw);
     assert!(pose(-1.3).pitch < pose(-1.).pitch);
+}
+
+// Reduce the slope at the dead-zone boundary. At full travel both the
+// value and slope join the original mapping, including extended turns.
+fn softened(v: f64, zone: f64, amount: f64) -> f64 {
+    let t = ((v.abs() - zone) / (1. - zone)).clamp(0., 1.);
+    v - (v.abs() - zone).max(0.).copysign(v) * amount * (1. - t).powi(2)
+}
+
+#[derive(Default)]
+struct Response {
+    at: Option<Instant>,
+    first: Pose,
+    output: Pose,
+}
+
+impl Response {
+    fn update(&mut self, target: Pose, smoothing: f64, now: Instant) -> Pose {
+        let dt = self
+            .at
+            .replace(now)
+            .map_or(0.016, |last| now.duration_since(last).as_secs_f64());
+        if smoothing == 0. {
+            self.first = target;
+            self.output = target;
+            return target;
+        }
+        // Exact step of two identical low-pass stages in series. A turn
+        // starts gently and settles without overshoot regardless of GTK cadence.
+        let ratio = dt / (smoothing * 0.001);
+        let decay = (-ratio).exp();
+        let advance = |first: &mut f64, output: &mut f64, goal: f64| {
+            let delta = *first - goal;
+            *output = goal + (*output - goal + ratio * delta) * decay;
+            *first = goal + delta * decay;
+            if (*output - goal).abs() < 0.0001 && (*first - goal).abs() < 0.0001 {
+                *output = goal;
+                *first = goal;
+            }
+        };
+        advance(&mut self.first.yaw, &mut self.output.yaw, target.yaw);
+        advance(&mut self.first.pitch, &mut self.output.pitch, target.pitch);
+        self.output
+    }
+}
+
+#[test]
+fn curve_preserves_neutral_direction_and_full_travel() {
+    for sign in [-1., 1.] {
+        for x in [0., 0.06, 1., 1.4] {
+            assert_eq!(softened(sign * x, 0.06, 0.75), sign * x);
+        }
+        let mut previous = 0.;
+        for i in 1..=100 {
+            let x = i as f64 / 100.;
+            let mapped = sign * softened(sign * x, 0.06, 1.);
+            assert!(mapped >= previous && mapped <= x);
+            previous = mapped;
+        }
+    }
+    assert!(softened(0.2, 0.06, 0.5) < 0.16);
+}
+
+#[test]
+fn smoothing_reduces_jitter_and_settles_without_overshoot() {
+    use std::time::Duration;
+    let mut response = Response::default();
+    let mut now = Instant::now();
+    let mut step = |yaw, ms, amount| {
+        now += Duration::from_millis(ms);
+        response.update(Pose { yaw, pitch: -yaw }, amount, now)
+    };
+    step(20., 16, 0.);
+    let mut peak: f64 = 0.;
+    for i in 0..120 {
+        let p = step(if i % 6 < 3 { 21. } else { 19. }, 16, 45.);
+        if i >= 60 {
+            peak = peak.max((p.yaw - 20.).abs());
+        }
+    }
+    eprintln!("Off-center jitter peak {peak:.3} degrees");
+    assert!(peak < 0.2);
+    step(0., 16, 0.);
+    let mut end = 0.;
+    for _ in 0..12 {
+        let p = step(60., 16, 45.);
+        assert!(p.yaw >= end && p.yaw <= 60. && p.pitch == -p.yaw);
+        end = p.yaw;
+    }
+    assert!(end > 54.);
+    step(0., 16, 0.);
+    assert!((step(60., 192, 45.).yaw - end).abs() < 1e-9);
+    assert_eq!(step(0., 16, 0.), Pose::default());
 }

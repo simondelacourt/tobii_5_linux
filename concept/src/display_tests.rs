@@ -95,7 +95,7 @@ fn check_width(win: &gtk::Window) {
             .find_map(|w| {
                 w.downcast::<gtk::Label>()
                     .ok()
-                    .filter(|l| l.text() == "Try calibration")
+                    .filter(|l| l.text() == "Calibrate")
             })
             .unwrap();
         let b = bottom.compute_bounds(win).unwrap();
@@ -124,6 +124,35 @@ fn layout_and_profiles() {
     settle();
     let win = window("Headway");
     assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&win)).has_icon(APP_ID));
+    press(&win, "Games");
+    let games = window("Game setup");
+    let selector: gtk::DropDown = find(&games);
+    for (i, id) in [
+        "Euro Truck Simulator 2",
+        "American Truck Simulator",
+        "Paste a Steam store link",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        selector.set_selected(i as u32);
+        settle();
+        assert!(children(games.as_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains(id))
+        }));
+        check_width(&games);
+    }
+    let entry: gtk::Entry = find(&games);
+    entry.set_text("https://store.steampowered.com/app/270880/American_Truck_Simulator/");
+    settle();
+    assert!(children(games.as_ref()).iter().any(|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains("American Truck Simulator"))
+    }));
+    check_width(&games);
+    games.close();
+    settle();
     let surface = win.surface().unwrap();
     let mon = surface
         .display()
@@ -146,6 +175,15 @@ fn layout_and_profiles() {
     press(&dialog, "Save");
     let slider: gtk::Scale = find(&win);
     slider.set_value(76.);
+    let scales: Vec<_> = children(win.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Scale>().ok())
+        .collect();
+    assert_eq!(scales.len(), 5);
+    assert_eq!((scales[3].value(), scales[4].value()), (50., 45.));
+    // Check legacy exact packet values with both response controls disabled.
+    scales[3].set_value(0.);
+    scales[4].set_value(0.);
     settle();
     settle();
     let saved = Profiles::load(&Profiles::path()).unwrap();
@@ -156,23 +194,10 @@ fn layout_and_profiles() {
     assert_eq!(slider.value(), 40.);
     menu.set_selected(3);
     assert_eq!(slider.value(), 76.);
+    assert_eq!((scales[3].value(), scales[4].value()), (0., 0.));
     if let Ok(port) = std::env::var("HEAD_MOTION_INPUT_PORT") {
         check_live_output(&win, port.parse().unwrap());
     }
-    press(&win, "Try calibration");
-    let cal = window("Calibrate head movement");
-    if surface.display().type_().name().contains("Wayland") {
-        assert!(cal.is_fullscreen());
-        assert_eq!((cal.width(), cal.height()), (mon.width(), mon.height()));
-    }
-    let area: gtk::DrawingArea = find(&cal);
-    assert!(area.height() > 80);
-    check_width(&cal);
-    for _ in 0..4 {
-        press(&cal, "Next");
-    }
-    press(&cal, "Finish");
-    assert!(!cal.is_visible());
     if std::env::var_os("CHECK_RESIZE").is_some() {
         for width in [720, 480, 360, 600, 860] {
             win.set_default_size(width, 510);
@@ -238,10 +263,14 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         data[32..40].copy_from_slice(&pitch.to_le_bytes());
         tx.send_to(&data, (Ipv4Addr::LOCALHOST, port)).unwrap();
     };
+    let acknowledge = std::cell::Cell::new(false);
     let latest = || {
         let mut buf = [0; 21];
         let mut last = None;
-        while let Ok(n) = rx.recv(&mut buf) {
+        while let Ok((n, peer)) = rx.recv_from(&mut buf) {
+            if acknowledge.get() {
+                rx.send_to(head_motion::wire::ACK, peer).unwrap();
+            }
             let t = u64::from_le_bytes(buf[4..12].try_into().unwrap());
             let s = Sample::decode(&buf[..n], t).unwrap();
             last = Some((s.yaw, s.pitch));
@@ -254,19 +283,68 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     assert_eq!(latest(), None);
     press(win, "Start output");
     latest();
+    acknowledge.set(true);
     send(20., -10.);
     settle();
     let (yaw, pitch) = latest().unwrap();
-    // The active saved profile is 76%, 50%, 6%.
-    assert!((yaw - 22.648).abs() < 0.001 && (pitch + 6.4).abs() < 0.001);
+    let status = |label: &str| {
+        children(win.as_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains(label))
+        })
+    };
+    assert!(status("Waiting for game"));
+    assert!(status("Open Games"));
     send(20., -10.);
+    settle();
+    assert!(status("Game connected"));
+    assert!(!status("Open Games"));
+    // The active saved profile is 76%, 50%, 6%.
+    assert!((yaw + 22.648).abs() < 0.001 && (pitch - 6.4).abs() < 0.001);
+    send(20., -10.);
+    let toggle = |label: &str| {
+        children(win.as_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .find(|t| t.label().as_deref() == Some(label))
+            .unwrap()
+    };
+    let pitch_toggle = toggle("Invert pitch");
+    let yaw_toggle = toggle("Invert yaw");
+    assert!(pitch_toggle.is_active() && yaw_toggle.is_active());
+    yaw_toggle.set_active(false);
+    send(20., -10.);
+    settle();
+    assert_eq!(latest(), Some((-yaw, pitch)));
+    pitch_toggle.set_active(false);
+    send(20., -10.);
+    settle();
+    let reversed = latest().unwrap();
+    assert_eq!(reversed, (-yaw, -pitch));
+    pitch_toggle.set_active(true);
+    yaw_toggle.set_active(true);
+    acknowledge.set(false);
+    for _ in 0..5 {
+        send(20., -10.);
+        settle();
+        latest();
+    }
+    assert!(status("No game response"));
+    assert!(!status("Open Games"));
+    acknowledge.set(true);
+    send(20., -10.);
+    settle();
+    latest();
+    send(20., -10.);
+    settle();
+    assert!(status("Game connected"));
     press(win, "Recenter");
     send(20., -10.);
     settle();
     assert_eq!(latest(), Some((0., 0.)));
     send(40., -10.);
     settle();
-    assert!(latest().unwrap().0 > 20.);
+    assert!(latest().unwrap().0 < -20.);
     settle();
     assert_eq!(latest(), Some((0., 0.)));
     press(win, "Pause");
@@ -276,11 +354,15 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     press(win, "Resume");
     send(40., -10.);
     settle();
-    assert!(latest().unwrap().0 > 20.);
+    assert!(latest().unwrap().0 < -20.);
     press(win, "Stop output");
     assert_eq!(latest(), Some((0., 0.)));
     send(40., -10.);
     settle();
     assert_eq!(latest(), None);
-    press(win, "Use preview");
+    press(win, "Stop tracker");
+    assert!(children(win.as_ref()).iter().any(|w| {
+        w.downcast_ref::<gtk::Button>()
+            .is_some_and(|b| b.label().as_deref() == Some("Start output") && !b.is_sensitive())
+    }));
 }

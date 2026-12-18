@@ -18,6 +18,9 @@ Start with the [task list](docs/TASKS.md). Use [synthetic poses](docs/TESTING.md
 
 ### Now
 
+- [x] [Match a local connection to ETS2 under Proton](docs/TOBII.md#ets2-process-match).
+- [ ] Verify [built-in Tobii discovery](docs/TOBII.md) under Proton while preserving the existing 3D tracking pipeline.
+
 - [ ] Test the [general-purpose concept](concept/README.md) without a game installed. Establish baselines in a flight simulator, ETS2 and ATS.
 - [ ] Drive cockpit and cab cameras from a native Rust process with synthetic inputs. Repeat from a Flatpak without OpenTrack or any tracker process under Proton.
 - [x] Check whether the tracker's built-in infrared camera can supply usable frames on Linux.

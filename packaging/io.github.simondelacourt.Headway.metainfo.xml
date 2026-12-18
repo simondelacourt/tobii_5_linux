@@ -6,13 +6,16 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <description>
-    <p>Use a Tobii Eye Tracker 5 on Linux to preview head movements, calibrate your range and adjust sensitivity. Try simulated movement without a tracker.</p>
-    <p>Game output is experimental and requires a separate compatible receiver.</p>
+    <p>Use a Tobii Eye Tracker 5 on Linux to preview head movements, calibrate your range and adjust sensitivity.</p>
+    <p>Game output is experimental and uses the included receiver for compatible Proton games.</p>
   </description>
   <launchable type="desktop-id">io.github.simondelacourt.Headway.desktop</launchable>
   <url type="homepage">https://github.com/simondelacourt/tobii_5_linux</url>
   <provides><binary>headway</binary></provides>
   <releases>
+    <release version="0.1.0-rc.2" date="2026-12-18" type="development">
+      <description><p>Set up Proton games, adjust smoothing and response curves, and reconnect after switching windows.</p></description>
+    </release>
     <release version="0.1.0-rc.1" date="2026-12-18" type="development">
       <description><p>First test build with infrared head tracking, guided calibration and saved profiles.</p></description>
     </release>

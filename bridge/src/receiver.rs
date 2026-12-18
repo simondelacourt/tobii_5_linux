@@ -16,7 +16,22 @@ unsafe extern "system" {
     fn socket(family: i32, kind: i32, protocol: i32) -> usize;
     fn bind(s: usize, addr: *const Address, len: i32) -> i32;
     fn ioctlsocket(s: usize, cmd: u32, arg: *mut u32) -> i32;
-    fn recv(s: usize, data: *mut u8, len: i32, flags: i32) -> i32;
+    fn recvfrom(
+        s: usize,
+        data: *mut u8,
+        len: i32,
+        flags: i32,
+        addr: *mut Address,
+        addrlen: *mut i32,
+    ) -> i32;
+    fn sendto(
+        s: usize,
+        data: *const u8,
+        len: i32,
+        flags: i32,
+        addr: *const Address,
+        addrlen: i32,
+    ) -> i32;
     fn closesocket(s: usize) -> i32;
 }
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -71,7 +86,23 @@ impl Receiver {
         let mut bytes = [0; SIZE + 1];
         for _ in 0..32 {
             // SAFETY: the live nonblocking socket writes at most bytes.len() bytes.
-            let n = unsafe { recv(self.socket, bytes.as_mut_ptr(), bytes.len() as i32, 0) };
+            let mut peer = Address {
+                family: 0,
+                port: 0,
+                ip: [0; 4],
+                padding: [0; 8],
+            };
+            let mut len = size_of::<Address>() as i32;
+            let n = unsafe {
+                recvfrom(
+                    self.socket,
+                    bytes.as_mut_ptr(),
+                    bytes.len() as i32,
+                    0,
+                    &mut peer,
+                    &mut len,
+                )
+            };
             if n < 0 {
                 break;
             }
@@ -79,6 +110,13 @@ impl Receiver {
                 && self.latest.is_none_or(|old| s.time >= old.time)
             {
                 self.latest = Some(s);
+                if peer.ip == [127, 0, 0, 1] && len == size_of::<Address>() as i32 {
+                    // Only acknowledge local, fresh poses actually polled by a client.
+                    let ack = crate::wire::ACK;
+                    unsafe {
+                        sendto(self.socket, ack.as_ptr(), ack.len() as i32, 0, &peer, len);
+                    }
+                }
             }
         }
         self.latest

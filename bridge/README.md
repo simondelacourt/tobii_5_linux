@@ -1,6 +1,8 @@
 # Experimental Proton receiver
 
-A native Linux process sends synthetic head poses to a small Rust DLL loaded in a Win64 test client. No standalone Windows tracker, OpenTrack, tracker hardware or game registration is needed for this test. The test client stands in for a game. **Do not install this prototype in a game prefix.**
+For the separate Rust provider targeting games with built-in Tobii support, see [the provider experiment](../docs/TOBII.md#rust-provider-experiment). The Flatpak does not include that experiment.
+
+A native Linux process sends synthetic head poses to a small Rust DLL loaded in a Win64 test client. No standalone Windows tracker, OpenTrack, tracker hardware or game registration is needed for this test. The test client stands in for a game. The [Games dialog](../concept/README.md#game-output) offers experimental, reversible setup for a selected game. The test executable stays outside the package.
 
 ## Reproduce from the repository root
 
@@ -25,8 +27,8 @@ The test program imported NPClient64.dll from its own build directory under Prot
 
 ## Wire format and limitations
 
-UDP on 127.0.0.1 port 45871 carries exactly 20 bytes. The first four bytes are ASCII HM01. The rest are a little-endian u64 Unix timestamp in milliseconds followed by two little-endian f32 angles in degrees, yaw then pitch. Right and up are positive. Packets more than 250 ms old, future timestamps, invalid angles and old versions are discarded. On the next poll after expiry, the DLL reports disabled with zero rotation. This is a fixed, unauthenticated loopback port. Other local processes could send poses. Only one receiver can listen at a time.
+UDP on 127.0.0.1 port 45871 carries exactly 20 bytes. The first four bytes are ASCII HM01. The rest are a little-endian u64 Unix timestamp in milliseconds followed by two little-endian f32 angles in degrees, yaw then pitch. Right and up are positive. Packets more than 250 ms old, future timestamps, invalid angles and old versions are discarded. While transmission is active, missing or expired packets yield a valid centered frame. Stopped transmission still reports disabled. The probe checks a 2.8-second pause in polling and subsequent recovery without a restart. This is a fixed, unauthenticated loopback port. Other local processes could send poses. Only one receiver can listen at a time.
 
 The [native replay](../examples/bridge_replay.rs) can send the same sequence manually with `cargo run --locked --example bridge_replay`. It transmits locally even if no receiver is running.
 
-The adapter implements the basic NPClient polling path for yaw and pitch. It does not provide vendor signature data, encrypted profiles, translation or roll. NP_GetSignature returns failure. A client requiring those features may reject it. Full ETS2 startup, signs, sensitivity, camera response, ATS, flight simulators, live Tobii input and Flatpak delivery remain unverified. Any game test must preserve the existing client registration and have a rollback path. See [Proton investigation](../docs/PROTON.md) and [source credits](../ATTRIBUTION.md).
+The adapter implements the basic NPClient polling path for yaw and pitch. NP_GetSignature returns the two fixed protocol strings used by OpenTrack. Encrypted profiles, translation and roll remain unsupported. Each poll of a fresh local packet sends a four-byte HMOK acknowledgment to the sender. The UI expires connectivity after 750 ms. A client requiring those features may reject it. ETS2 initialized the Flatpak receiver under Proton 11. The driver confirmed focus recovery and pitch direction in ETS2. Other games still need verification. Any game test must preserve the existing client registration and have a rollback path. See [Proton investigation](../docs/PROTON.md) and [source credits](../ATTRIBUTION.md).

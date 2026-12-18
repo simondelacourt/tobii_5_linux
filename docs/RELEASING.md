@@ -13,13 +13,13 @@ flatpak run io.github.simondelacourt.Headway --check-runtime
 flatpak run io.github.simondelacourt.Headway
 ```
 
-The check loads both models without starting the camera. The test branch uses GNOME 50. The bundle includes the Linux app and CPU runtime. Game integration still needs the [separate receiver](../bridge/README.md). Sandbox profiles and calibration start fresh and are stored separately from native builds.
+The check loads both models without starting the camera. The test branch uses GNOME 50. The bundle includes the Linux app and CPU runtime. Development builds bundle the [source-built receiver](../bridge/README.md) for per-game setup. Sandbox profiles and calibration start fresh and are stored separately from native builds.
 
-The app requests raw USB access for libusb, network sharing for loopback pose delivery, graphics acceleration and desktop display access. The USB and network permissions are broader than a single tracker or localhost. Host device permissions still apply. The test bundle installs no udev rules and changes no games.
+The app requests raw USB access for libusb, network sharing for loopback pose delivery, graphics acceleration and desktop display access. The USB and network permissions are broader than a single tracker or localhost. Host device permissions still apply. The test bundle installs no udev rules. Only explicit confirmation in Games switches a selected Proton prefix to Headway.
 
 ## Build locally
 
-Run `bash packaging/build-flatpak.sh` from the checkout on x86_64 Linux with Rust 1.94, GTK4 and libusb development files, GLib tools, pkg-config, curl, desktop-file-utils and Flatpak 1.16 or later. This stages a release binary built on the host. The workflow pins a Debian 13 build environment for runtime compatibility. It checks the ONNX Runtime archive checksum and loads the models before export. The bundle and checksum are written under `dist/`.
+Run `bash packaging/build-flatpak.sh` from the checkout on x86_64 Linux with Rust 1.94 with the rust-src component, GTK4 and libusb development files, GLib tools, pkg-config, curl, desktop-file-utils and Flatpak 1.16 or later. This stages a release binary built on the host. The workflow pins a Debian 13 build environment for runtime compatibility. It checks the ONNX Runtime archive checksum and loads the models before export. The bundle and checksum are written under `dist/`.
 
 ## Flathub readiness
 

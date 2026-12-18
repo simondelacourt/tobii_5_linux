@@ -12,6 +12,10 @@ version=1.24.4
 archive="onnxruntime-linux-x64-$version.tgz"
 
 cargo build --locked --release --manifest-path concept/Cargo.toml
+# Build the game-side receiver from Rust source with the bundled linker.
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+RUSTC_BOOTSTRAP=1 cargo build --locked --manifest-path bridge/Cargo.toml --release --lib \
+    --target x86_64-pc-windows-msvc -Zbuild-std=core -Zbuild-std-features=compiler-builtins-mem
 curl --fail --location --retry 3 --silent --show-error \
     "https://github.com/microsoft/onnxruntime/releases/download/v$version/$archive" -o "$work/$archive"
 echo "3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747  $work/$archive" | sha256sum --check
@@ -21,8 +25,9 @@ mkdir -p "$files/lib" "$files/share/licenses/$id" "$app/var" dist
 install -Dm755 "${CARGO_TARGET_DIR:-concept/target}/release/headway" "$files/bin/headway"
 install -m755 "$ort/lib/libonnxruntime.so.$version" "$files/lib/libonnxruntime.so.1"
 install -m755 "$ort/lib/libonnxruntime_providers_shared.so" "$files/lib/"
+install -Dm644 "${CARGO_TARGET_DIR:-bridge/target}/x86_64-pc-windows-msvc/release/NPClient64.dll" "$files/lib/headway/NPClient64.dll"
 licenses="$files/share/licenses/$id"
-install -m644 LICENSE ATTRIBUTION.md camera/LICENSE-ttp camera/models/LICENSE-mediapipe "$licenses/"
+install -m644 bridge/LinuxTrack-LICENSE.md bridge/README-CREDIT.txt LICENSE ATTRIBUTION.md camera/LICENSE-ttp camera/models/LICENSE-mediapipe "$licenses/"
 install -m644 camera/models/LICENSE "$licenses/LICENSE-yunet"
 install -m644 "$ort/LICENSE" "$licenses/LICENSE-onnxruntime"
 install -m644 "$ort/ThirdPartyNotices.txt" "$licenses/"

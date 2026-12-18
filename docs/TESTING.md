@@ -78,3 +78,13 @@ For the first comparison, use the prototype's 250 ms hold and 120°/s return spe
 ## Clean installation
 
 Test with no existing tracker rule, no development checkout and no preinstalled OpenTrack. Record every permission request and manual action. Deny a request, retry it, and verify an actionable error. Check that removing the game integration restores the prior state without affecting saves, other games or unrelated Steam launch options.
+
+### Focus recovery
+
+While parked, check both axes in the cab. Switch to Headway for at least
+five seconds, then return to the cab. Repeat twice, including once with the
+game paused. The game may stop polling while inactive. Confirm that movement
+returns without restarting output, the view centers when input stops and
+the game log has no new TrackIR data errors. Check pitch with the same
+profile before and after the focus change. The in-game Tobii hardware page
+does not measure TrackIR connectivity.

@@ -1,11 +1,12 @@
 mod capture;
+mod games;
 mod infrared;
 mod live;
 mod motion;
 mod placement;
 use head_motion::sender::Sender;
 use motion::Motion;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 mod profiles;
 use profiles::{PRESETS, Profile, Profiles};
 use std::cell::RefCell;
@@ -41,122 +42,9 @@ fn button(name: &str, icon: &str) -> gtk::Button {
     b.set_child(Some(&r));
     b
 }
-fn reset(pose: &Cell<(f64, f64)>, canvas: &gtk::DrawingArea) {
-    pose.set((0., 0.));
-    canvas.queue_draw();
-}
 fn target(w: f64, h: f64, dx: f64, dy: f64) -> (f64, f64, f64) {
     let r = 26.0f64.min(w.min(h) * 0.15);
     (w * (0.5 + 0.32 * dx), h * (0.5 + 0.34 * dy), r)
-}
-fn wizard(parent: &gtk::ApplicationWindow, status: gtk::Label, motion: Rc<RefCell<Motion>>) {
-    if matches!(motion.borrow().live, Some(live::Live::Infrared(_))) {
-        placement::wizard(parent, motion, status);
-        return;
-    }
-    let Some(app) = parent.application() else {
-        return;
-    };
-    let monitor = parent
-        .surface()
-        .and_then(|surface| surface.display().monitor_at_surface(&surface));
-    let win = gtk::ApplicationWindow::builder()
-        .application(&app)
-        .decorated(false)
-        .default_width(960)
-        .default_height(640)
-        .title("Calibrate head movement")
-        .build();
-    let area = gtk::DrawingArea::new();
-    let content = gtk::Box::new(Vertical, 0);
-    content.add_css_class("wizard");
-    win.set_child(Some(&content));
-    let caption = gtk::Box::new(Vertical, 3);
-    let count = text("Calibration demo · 1 / 5", "on");
-    let prompt = text("Face forward", "heading");
-    for l in [&count, &prompt] {
-        l.set_xalign(0.5);
-        caption.append(l);
-    }
-    content.append(&caption);
-    area.set_vexpand(true);
-    content.append(&area);
-    let footer = gtk::Box::new(Vertical, 6);
-    let hint = text("Face the dot. Space to advance, Esc to cancel.", "muted");
-    hint.set_xalign(0.5);
-    hint.set_wrap(true);
-    footer.append(&hint);
-    let controls = row();
-    controls.set_halign(gtk::Align::Center);
-    let cancel = gtk::Button::with_label("Cancel");
-    let next = gtk::Button::with_label("Next");
-    controls.append(&cancel);
-    controls.append(&next);
-    footer.append(&controls);
-    content.append(&footer);
-    let sizes = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
-    sizes.add_widget(&caption);
-    sizes.add_widget(&footer);
-    let stage = Rc::new(Cell::new(0usize));
-    let steps = [
-        ("Face forward", 0., 0.),
-        ("Turn left", -1., 0.),
-        ("Turn right", 1., 0.),
-        ("Look up", 0., -1.),
-        ("Look down", 0., 1.),
-    ];
-    let index = stage.clone();
-    area.set_draw_func(move |_, c, w, h| {
-        let (_, dx, dy) = steps[index.get()];
-        let (x, y, r) = target(w as f64, h as f64, dx, dy);
-        c.set_source_rgb(1., 1., 1.);
-        c.arc(x, y, r * 0.38, 0., std::f64::consts::TAU);
-        c.fill().unwrap();
-        c.set_line_width(3.);
-        c.set_source_rgb(0.47, 0.91, 0.82);
-        c.arc(x, y, r, 0., std::f64::consts::TAU);
-        c.stroke().unwrap();
-    });
-    let weak = win.downgrade();
-    cancel.connect_clicked(move |_| {
-        if let Some(win) = weak.upgrade() {
-            win.close();
-        }
-    });
-    let weak = win.downgrade();
-    next.connect_clicked(move |button| {
-        if stage.get() == steps.len() - 1 {
-            status.set_text("Demo complete · No data saved");
-            if let Some(win) = weak.upgrade() {
-                win.close();
-            }
-        } else {
-            stage.set(stage.get() + 1);
-            count.set_text(&format!("Calibration demo · {} / 5", stage.get() + 1));
-            prompt.set_text(steps[stage.get()].0);
-            if stage.get() == steps.len() - 1 {
-                button.set_label("Finish");
-            }
-            area.queue_draw();
-        }
-    });
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(move |_, key, _, _| {
-        match key {
-            gdk::Key::Escape => cancel.emit_clicked(),
-            gdk::Key::space => next.emit_clicked(),
-            _ => return glib::Propagation::Proceed,
-        }
-        glib::Propagation::Stop
-    });
-    win.add_controller(keys);
-    win.present();
-    if let Some(monitor) = monitor {
-        win.fullscreen_on_monitor(&monitor);
-    } else {
-        win.fullscreen();
-    }
 }
 fn profile_factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -236,8 +124,10 @@ fn save_as(
         }
         let old = p.selected;
         let values = p.items[old].values;
+        let invert = p.items[old].invert;
         p.items.push(Profile {
             name: name.clone(),
+            invert,
             values,
         });
         let index = p.items.len() - 1;
@@ -298,8 +188,9 @@ fn build(app: &gtk::Application) {
     title.append(&logo);
     title.append(&text("Headway", "strong"));
     bar.set_title_widget(Some(&title));
-    let badge = text("Simulation", "badge");
+    let badge = text("Idle", "badge");
     bar.pack_start(&badge);
+    bar.pack_end(&games::button(&win));
     win.set_titlebar(Some(&bar));
     let body = gtk::Box::new(Vertical, 10);
     body.add_css_class("body");
@@ -312,7 +203,7 @@ fn build(app: &gtk::Application) {
     let title = gtk::Box::new(Vertical, 4);
     title.set_hexpand(true);
     title.append(&text("Head movement", "title"));
-    let subtitle = text("Drag the head or run a motion test.", "muted");
+    let subtitle = text("Select Use tracker to start head tracking.", "muted");
     subtitle.set_wrap(true);
     title.append(&subtitle);
     top.append(&title);
@@ -362,7 +253,7 @@ fn build(app: &gtk::Application) {
         .content_height(236)
         .hexpand(true)
         .build();
-    area.set_cursor_from_name(Some("grab"));
+
     let view = gtk::Stack::new();
     let ir = gtk::Picture::new();
     ir.set_can_shrink(true);
@@ -376,24 +267,21 @@ fn build(app: &gtk::Application) {
     ir_toggle.set_visible(false);
     let actions = row();
     actions.add_css_class("actions");
-    let state = text("Preview", "on");
+    let state = text("Tracker off", "on");
     state.set_wrap(true);
     let motion = Rc::new(RefCell::new(Motion::default()));
     let output = gtk::Button::with_label("Start output");
+    output.set_sensitive(false);
     output.add_css_class("accent");
     output.set_tooltip_text(Some(
-        "Send the preview to the local Rust bridge. A receiver must be running to use it.",
-    ));
-    let test = gtk::Button::with_label("Test motion");
-    test.set_tooltip_text(Some(
-        "Play the 18-second yaw and pitch test, bypassing sensitivity settings.",
+        "Select Games to set up a receiver. Start output before launching the game.",
     ));
     state.set_hexpand(true);
     let center = button("Recenter", "find-location-symbolic");
     let pause = gtk::ToggleButton::with_label("Pause");
     pause.set_width_request(95);
     actions.append(&state);
-    actions.append(&test);
+
     actions.append(&ir_toggle);
     actions.append(&center);
     actions.append(&pause);
@@ -441,50 +329,56 @@ fn build(app: &gtk::Application) {
     device.append(&tracker);
     let tracker_input = gtk::Button::with_label("Use tracker");
     tracker_input.set_tooltip_text(Some(
-        "Start the Tobii infrared camera. Images stay in memory.",
+        "Start or stop tracking. Camera images stay in memory.",
     ));
     device.append(&tracker_input);
-    let hint = text("Try the five-point demo.", "muted");
+    let hint = text("Calibration requires the Tobii camera.", "muted");
     hint.set_wrap(true);
     hint.set_max_width_chars(28);
     device.append(&hint);
-    let calibrate = button("Try calibration", "view-fullscreen-symbolic");
+    let calibrate = button("Calibrate", "view-fullscreen-symbolic");
     calibrate.add_css_class("accent");
     device.append(&calibrate);
     let m = motion.clone();
     let weak = win.downgrade();
     let m_for_wizard = m.clone();
     let cal_status = hint.clone();
+    calibrate.set_sensitive(false);
     let cal_button = calibrate.clone();
     calibrate.connect_clicked(move |_| {
         if let Some(win) = weak.upgrade() {
             let mut m = m.borrow_mut();
             m.stop();
-            m.test = None;
             drop(m);
-            wizard(&win, hint.clone(), m_for_wizard.clone())
+            placement::wizard(&win, m_for_wizard.clone(), hint.clone())
         }
     });
-    let pose = Rc::new(Cell::new((0_f64, 0_f64)));
     let pending = Rc::new(Cell::new(None::<glib::SourceId>));
     let syncing = Rc::new(Cell::new(false));
     let mut slider_rows = Vec::new();
     let mut sliders = Vec::new();
-    for (i, label) in ["Left / right", "Up / down", "Center dead zone"]
-        .iter()
-        .enumerate()
+    for (i, label) in [
+        "Left / right",
+        "Up / down",
+        "Center dead zone",
+        "Response curve",
+        "Smoothing",
+    ]
+    .iter()
+    .enumerate()
     {
         let r = row();
         slider_rows.push(r.clone());
         let name = text(label, "setting");
         name.set_width_request(130);
         r.append(&name);
-        let range = gtk::Scale::with_range(
-            Horizontal,
-            if i == 2 { 0. } else { 10. },
-            if i == 2 { 30. } else { 100. },
-            1.,
-        );
+        let (min, max) = profiles::LIMITS[i];
+        let range = gtk::Scale::with_range(Horizontal, min, max, 1.);
+        match i {
+            3 => r.set_tooltip_text(Some("Higher values soften small movements while keeping the same reach at a full turn.")),
+            4 => r.set_tooltip_text(Some("Higher values reduce jitter and take longer to follow a turn. Set to 0% for immediate output.")),
+            _ => {}
+        }
         range.set_hexpand(true);
         range.set_round_digits(0);
         range.set_width_request(110);
@@ -534,19 +428,41 @@ fn build(app: &gtk::Application) {
         });
         sliders.push(range);
     }
+    let direction = row();
+    let mut switches = Vec::new();
+    for (i, label) in ["Invert yaw", "Invert pitch"].into_iter().enumerate() {
+        let toggle = gtk::CheckButton::with_label(label);
+        toggle.set_tooltip_text(Some(if i == 0 {
+            "Reverse left and right in game output only."
+        } else {
+            "Reverse up and down in game output only."
+        }));
+        let items = profiles.clone();
+        toggle.set_active(items.borrow().items[items.borrow().selected].invert[i]);
+        let sync = syncing.clone();
+        let message = status.clone();
+        toggle.connect_toggled(move |t| {
+            if sync.get() {
+                return;
+            }
+            let mut list = items.borrow_mut();
+            let index = list.selected;
+            list.items[index].invert[i] = t.is_active();
+            if writable && index >= PRESETS {
+                persist(&list, &message);
+            } else if writable {
+                message.set_text("Use Save as… to keep edits");
+            }
+        });
+        direction.append(&toggle);
+        switches.push(toggle);
+    }
+    settings.append(&direction);
     lower.append(&settings);
     lower.append(&device);
     body.append(&lower);
-    let (a, p, items, save_status, save_timer) = (
-        area.clone(),
-        pose.clone(),
-        profiles.clone(),
-        status.clone(),
-        pending.clone(),
-    );
-    let m = motion.clone();
+    let (items, save_status, save_timer) = (profiles.clone(), status.clone(), pending.clone());
     profile.connect_selected_notify(move |g| {
-        m.borrow_mut().test = None;
         let i = g.selected() as usize;
         let values = {
             let mut items = items.borrow_mut();
@@ -566,8 +482,10 @@ fn build(app: &gtk::Application) {
         for (scale, val) in sliders.iter().zip(values) {
             scale.set_value(val);
         }
+        for (toggle, inverted) in switches.iter().zip(items.borrow().items[i].invert) {
+            toggle.set_active(inverted);
+        }
         syncing.set(false);
-        reset(&p, &a);
     });
     let items = profiles.clone();
     let timer = Rc::new(Cell::new(None::<glib::SourceId>));
@@ -611,21 +529,21 @@ fn build(app: &gtk::Application) {
     });
     let m = motion.clone();
     area.set_draw_func(move |_, c, w, h| scene::draw(c, w, h, m.borrow().last));
-    let (a, p, m) = (area.clone(), pose.clone(), motion.clone());
-    center.connect_clicked(move |_| {
+    let m = motion.clone();
+    center.clone().connect_clicked(move |_| {
         let mut m = m.borrow_mut();
-        m.test = None;
+        m.reset_response();
         if let Some(live) = &mut m.live {
             live.recenter();
         }
-        reset(&p, &a);
     });
-    let (m, p) = (motion.clone(), pose.clone());
+    let m = motion.clone();
+    let pause_input = pause.clone();
     tracker_input.connect_clicked(move |_| {
+        pause_input.set_active(false);
         let mut m = m.borrow_mut();
-        m.test = None;
         m.stop();
-        p.set((0., 0.));
+
         m.error = None;
         if m.live.take().is_none() {
             match live::Live::open() {
@@ -635,6 +553,7 @@ fn build(app: &gtk::Application) {
         }
     });
     let m = motion.clone();
+    let parent = win.downgrade();
     output.connect_clicked(move |_| {
         let mut m = m.borrow_mut();
         m.error = None;
@@ -642,46 +561,18 @@ fn build(app: &gtk::Application) {
             m.stop();
         } else {
             match Sender::open() {
-                Ok(sender) => m.sender = Some(sender),
+                Ok(sender) => {
+                    m.sender = Some(sender);
+                    drop(m);
+                    if let Some(win) = parent.upgrade() {
+                        games::review_updates(&win);
+                    }
+                }
                 Err(e) => m.error = Some(e.to_string()),
             }
         }
     });
-    let (m, p) = (motion.clone(), pose.clone());
-    test.connect_clicked(move |_| {
-        let mut m = m.borrow_mut();
-        if m.live.is_some() {
-            return;
-        }
-        p.set((0., 0.));
-        if m.test.take().is_none() {
-            m.test = Some(Instant::now());
-        }
-    });
-    let drag = gtk::GestureDrag::new();
-    let start = Rc::new(Cell::new((0., 0.)));
-    let (s, p) = (start.clone(), pose.clone());
-    drag.connect_drag_begin(move |_, _, _| s.set(p.get()));
-    let weak = area.downgrade();
-    let toggle = pause.clone();
-    let m = motion.clone();
-    let drag_pose = pose.clone();
-    drag.connect_drag_update(move |_, dx, dy| {
-        if toggle.is_active() || m.borrow().live.is_some() || m.borrow().test.is_some() {
-            return;
-        }
-        let a = weak.upgrade().unwrap();
-        let (x, y) = start.get();
-        drag_pose.set((
-            (x + dx * 2. / a.width() as f64).clamp(-1., 1.),
-            (y + dy * 2. / a.height() as f64).clamp(-1., 1.),
-        ));
-        a.queue_draw();
-    });
-    area.add_controller(drag);
-    let m = motion.clone();
     pause.connect_toggled(move |b| {
-        m.borrow_mut().test = None;
         b.set_label(if b.is_active() { "Resume" } else { "Pause" });
     });
 
@@ -692,16 +583,16 @@ fn build(app: &gtk::Application) {
             let mut m = motion.borrow_mut();
             let previous = m.last;
             let values = profiles.borrow();
-            let profile = values.items[values.selected].values;
+            let profile = &values.items[values.selected];
             let paused = pause.is_active();
-            let label = match m.tick(pose.get(), profile, paused) {
+            let label = match m.tick(profile.values, profile.invert, paused) {
                 Ok(label) => label,
                 Err(e) => {
                     m.stop();
                     m.live = None;
                     m.last = head_motion::Pose::default();
                     m.error = Some(e.to_string());
-                    "Preview".into()
+                    "Tracker off".into()
                 }
             };
             if m.last != previous {
@@ -709,7 +600,7 @@ fn build(app: &gtk::Application) {
             }
             let live = m.live.is_some();
             let sending = m.sender.is_some();
-            let testing = m.test.is_some();
+
             let message = m.error.as_deref().unwrap_or(&label);
             if state.text() != message {
                 state.set_text(message);
@@ -734,14 +625,13 @@ fn build(app: &gtk::Application) {
                     "Start output"
                 },
             );
-            set_button(&test, if testing { "End test" } else { "Test motion" });
             set_button(
                 &tracker_input,
-                if live { "Use preview" } else { "Use tracker" },
+                if live { "Stop tracker" } else { "Use tracker" },
             );
-            test.set_visible(!live);
-            test.set_sensitive(!paused);
-            output.set_sensitive(!paused || sending);
+            center.set_sensitive(live);
+            pause.set_sensitive(live);
+            output.set_sensitive(live && (!paused || sending));
             let camera = matches!(m.live, Some(live::Live::Infrared(_)));
             ir_toggle.set_visible(camera);
             if !camera {
@@ -767,22 +657,11 @@ fn build(app: &gtk::Application) {
             } else if live {
                 "UDP input"
             } else {
-                "Simulation"
+                "Idle"
             };
             if badge.text() != source_label {
                 badge.set_text(source_label);
-                cal_button
-                    .child()
-                    .and_downcast::<gtk::Box>()
-                    .unwrap()
-                    .last_child()
-                    .and_downcast::<gtk::Label>()
-                    .unwrap()
-                    .set_text(if camera {
-                        "Calibrate"
-                    } else {
-                        "Try calibration"
-                    });
+                cal_button.set_sensitive(camera);
                 cal_status.set_text(if camera {
                     if placement::Calibration::load().is_some() {
                         "3D calibration loaded."
@@ -790,18 +669,22 @@ fn build(app: &gtk::Application) {
                         "3D tracking · Calibrate to set your range."
                     }
                 } else {
-                    "Try the five-point demo."
-                });
-                subtitle.set_text(if live {
-                    "Face forward, then select Recenter."
-                } else {
-                    "Drag the head or run a motion test."
+                    "Calibration requires the Tobii camera."
                 });
             }
-            let draggable = !paused && !testing && !live;
-            if area.is_sensitive() != draggable {
-                area.set_sensitive(draggable);
-                area.set_cursor_from_name(Some(if draggable { "grab" } else { "default" }));
+            let guidance = if sending && !paused && !m.game_connected {
+                if m.was_connected {
+                    "Game not responding. Return to the game to resume tracking."
+                } else {
+                    "Open Games for setup, or launch your configured game."
+                }
+            } else if live {
+                "Face forward, then select Recenter."
+            } else {
+                "Select Use tracker to start head tracking."
+            };
+            if subtitle.text() != guidance {
+                subtitle.set_text(guidance);
             }
             glib::ControlFlow::Continue
         },

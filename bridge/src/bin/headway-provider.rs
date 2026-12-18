@@ -1,0 +1,395 @@
+//! Opt-in Wine provider. Adapted from njmill/tobii-linux, Apache-2.0.
+//! See ATTRIBUTION.md. No capture, installation or registry writes.
+#![no_std]
+#![no_main]
+#[path = "../receiver.rs"]
+mod receiver;
+#[path = "../runtime.rs"]
+mod runtime;
+#[path = "../sesp.rs"]
+mod sesp;
+#[allow(dead_code)]
+#[path = "../../../src/wire.rs"]
+mod wire;
+
+use core::{
+    ffi::CStr,
+    ptr::null_mut,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+};
+type Handle = usize;
+const INVALID: Handle = usize::MAX;
+const DEFAULT: &CStr = c"\\\\.\\pipe\\ETDefaultPIPE";
+const SERVICE: &CStr = c"\\\\.\\pipe\\streamengineservices";
+const MARKER: &CStr = c"\\\\.\\pipe\\TOBII-127.0.0.1";
+const DEVICE: &CStr = c"\\\\.\\pipe\\TOBIIPRP-IS5FF-000000000001";
+
+#[link(name = "kernel32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn CreateNamedPipeA(
+        name: *const u8,
+        mode: u32,
+        flags: u32,
+        count: u32,
+        out: u32,
+        input: u32,
+        timeout: u32,
+        sec: usize,
+    ) -> Handle;
+    fn ConnectNamedPipe(pipe: Handle, overlap: usize) -> i32;
+    fn GetStdHandle(which: u32) -> Handle;
+    fn GetLastError() -> u32;
+    fn CreateFileA(
+        name: *const u8,
+        access: u32,
+        share: u32,
+        sec: usize,
+        open: u32,
+        flags: u32,
+        template: usize,
+    ) -> Handle;
+    fn ReadFile(file: Handle, p: *mut u8, len: u32, n: *mut u32, o: usize) -> i32;
+    fn WriteFile(file: Handle, p: *const u8, len: u32, n: *mut u32, o: usize) -> i32;
+    fn FlushFileBuffers(file: Handle) -> i32;
+    fn CloseHandle(h: Handle) -> i32;
+    fn CreateThread(
+        attr: usize,
+        stack: usize,
+        start: extern "system" fn(usize) -> u32,
+        arg: usize,
+        flags: u32,
+        id: *mut u32,
+    ) -> Handle;
+    fn GetTickCount64() -> u64;
+    fn Sleep(ms: u32);
+    fn ExitProcess(code: u32) -> !;
+    fn GetEnvironmentVariableA(name: *const u8, buf: *mut u8, size: u32) -> u32;
+}
+#[link(name = "user32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn GetSystemMetrics(index: i32) -> i32;
+}
+
+// Own synchronous Win32 handles. Pointers stay valid for each blocking call.
+struct Pipe(Handle);
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+impl Pipe {
+    fn create(name: &CStr, mode: u32) -> Option<Self> {
+        // Message mode, reject remote clients.
+        let h =
+            unsafe { CreateNamedPipeA(name.as_ptr().cast(), mode, 0xe, 16, 65536, 65536, 1000, 0) };
+        (h != INVALID).then(|| Self(h))
+    }
+    fn connect(&self) -> bool {
+        unsafe { ConnectNamedPipe(self.0, 0) != 0 || GetLastError() == 535 }
+    }
+    fn open(name: &CStr, access: u32) -> Option<Self> {
+        // OPEN_EXISTING with anonymous security context.
+        let h = unsafe { CreateFileA(name.as_ptr().cast(), access, 0, 0, 3, 0x100000, 0) };
+        (h != INVALID).then(|| Self(h))
+    }
+    fn write(&self, data: &[u8]) -> bool {
+        let mut n = 0;
+        unsafe {
+            WriteFile(self.0, data.as_ptr(), data.len() as u32, &mut n, 0) != 0
+                && n as usize == data.len()
+        }
+    }
+    fn read<'a>(&self, data: &'a mut [u8]) -> Option<&'a [u8]> {
+        let mut n = 0;
+        if unsafe { ReadFile(self.0, data.as_mut_ptr(), data.len() as u32, &mut n, 0) } == 0
+            || n == 0
+        {
+            return None;
+        }
+        Some(&data[..n as usize])
+    }
+}
+fn spawn(f: extern "system" fn(usize) -> u32, arg: usize) -> bool {
+    let thread = unsafe { CreateThread(0, 0, f, arg, 0, null_mut()) };
+    if thread == 0 {
+        return false;
+    }
+    unsafe {
+        CloseHandle(thread);
+    }
+    true
+}
+
+// Fixed diagnostic labels only, never raw requests or camera data.
+fn event(label: &[u8]) {
+    let mut n = 0;
+    unsafe {
+        WriteFile(
+            GetStdHandle(-11i32 as u32),
+            label.as_ptr(),
+            label.len() as u32,
+            &mut n,
+            0,
+        );
+    }
+}
+
+static READY: AtomicU32 = AtomicU32::new(0);
+extern "system" fn listen(index: usize) -> u32 {
+    let name = [DEFAULT, MARKER, DEVICE, SERVICE][index];
+    loop {
+        let Some(pipe) = Pipe::create(name, if index == 0 { 3 } else { 1 }) else {
+            if READY.load(Ordering::Acquire) & (1 << index) == 0 {
+                return 1;
+            }
+            unsafe { Sleep(100) };
+            continue;
+        };
+        READY.fetch_or(1 << index, Ordering::Release);
+        if !pipe.connect() {
+            continue;
+        }
+        event(match index {
+            0 => b"default pipe\n",
+            1 => b"loopback marker\n",
+            2 => b"device marker\n",
+            _ => b"service pipe\n",
+        });
+        if index == 0 {
+            if pipe.read(&mut [0; 64]).is_some() && pipe.write(&sesp::discovery()) {
+                unsafe {
+                    FlushFileBuffers(pipe.0);
+                }
+            }
+        } else if index == 3 && spawn(session, pipe.0) {
+            core::mem::forget(pipe); // ownership moved to session
+        }
+    }
+}
+
+fn callback(reg: &[u8]) -> Option<(u32, Pipe)> {
+    let channel = u32::from_le_bytes(reg.get(..4)?.try_into().ok()?);
+    if !(0x2711..=0x2714).contains(&channel) {
+        return None;
+    }
+    let name = CStr::from_bytes_until_nul(&reg[4..]).ok()?.to_bytes();
+    if !name.starts_with(b"client_streamengineservices_")
+        || name.len() > 240
+        || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return None;
+    }
+    let mut path = [0u8; 256];
+    let base = b"\\\\.\\pipe\\";
+    path[..base.len()].copy_from_slice(base);
+    path[base.len()..base.len() + name.len()].copy_from_slice(name);
+    let client = Pipe::open(CStr::from_bytes_until_nul(&path).ok()?, 0x40000000)?;
+    client
+        .write(&1u32.to_le_bytes())
+        .then_some((channel, client))
+}
+
+// A client can open a replacement pose channel before closing the old one.
+// Keep one socket owner and publish both axes as a single atomic snapshot.
+static CLIENTS: AtomicU32 = AtomicU32::new(0);
+static ANGLES: AtomicU64 = AtomicU64::new(0);
+extern "system" fn receive(_: usize) -> u32 {
+    let mut input = None;
+    loop {
+        let pose = if CLIENTS.load(Ordering::Acquire) > 0 {
+            if input.is_none() {
+                input = receiver::Receiver::open();
+            }
+            input.as_mut().and_then(receiver::Receiver::poll)
+        } else {
+            input = None;
+            None
+        };
+        let bits = pose.map_or(0, |p| {
+            ((p.yaw.to_bits() as u64) << 32) | p.pitch.to_bits() as u64
+        });
+        ANGLES.store(bits, Ordering::Release);
+        unsafe { Sleep(if input.is_some() { 4 } else { 25 }) }
+    }
+}
+extern "system" fn session(handle: usize) -> u32 {
+    let service = Pipe(handle);
+    let mut buf = [0; 3072];
+    let Some((channel, client)) = service.read(&mut buf).and_then(callback) else {
+        return 1;
+    };
+    if channel == 0x2712 {
+        event(b"pose channel\n");
+        CLIENTS.fetch_add(1, Ordering::AcqRel);
+        let mut seq = 1u32;
+        loop {
+            let bits = ANGLES.load(Ordering::Acquire);
+            let yaw = f32::from_bits((bits >> 32) as u32);
+            let pitch = f32::from_bits(bits as u32);
+            let mut out = [0; 512];
+            let frame = sesp::pose(
+                &mut out,
+                seq,
+                unsafe { GetTickCount64() } * 1000,
+                yaw,
+                pitch,
+            );
+            if !client.write(frame) {
+                break;
+            }
+            seq = seq.wrapping_add(1);
+            unsafe { Sleep(16) }
+        }
+        CLIENTS.fetch_sub(1, Ordering::AcqRel);
+        return 0;
+    }
+    let screen = unsafe { [GetSystemMetrics(0) as u32, GetSystemMetrics(1) as u32] };
+    let mut out = [0; 512];
+    while let Some(mut bytes) = service.read(&mut buf) {
+        while !bytes.is_empty() {
+            let Some((len, seq, kind)) = sesp::decode(bytes) else {
+                event(b"unsupported frame\n");
+                return 3;
+            };
+            let mut other = *b"command 00\n";
+            let digits = b"0123456789abcdef";
+            other[8] = digits[(kind >> 4) as usize];
+            other[9] = digits[(kind & 15) as usize];
+            event(match kind {
+                2 => b"initialize\n",
+                9 => b"display\n",
+                11 => b"device list\n",
+                4 => b"head start\n",
+                6 => b"head stop\n",
+                _ => &other,
+            });
+            match sesp::reply(&mut out, seq, kind, screen) {
+                Some(reply) if !client.write(reply) => return 4,
+                None => event(b"unsupported command\n"),
+                _ => {}
+            }
+            bytes = &bytes[len..];
+        }
+    }
+    0
+}
+
+fn start() -> u32 {
+    if !spawn(receive, 0) {
+        return 2;
+    }
+    for i in 0..4 {
+        if !spawn(listen, i) {
+            return 2;
+        }
+    }
+    for _ in 0..200 {
+        if READY.load(Ordering::Acquire) == 15 {
+            event(b"provider ready\n");
+            let mut mode = [0; 8];
+            if unsafe {
+                GetEnvironmentVariableA(c"HEADWAY_PIPE_TRIAL".as_ptr().cast(), mode.as_mut_ptr(), 8)
+            } == 1
+                && mode[0] == b'1'
+            {
+                unsafe { Sleep(120_000) }
+                return 0;
+            }
+            if unsafe {
+                GetEnvironmentVariableA(c"HEADWAY_PIPE_TEST".as_ptr().cast(), mode.as_mut_ptr(), 8)
+            } == 1
+                && mode[0] == b'1'
+            {
+                return check().unwrap_or(3);
+            }
+            loop {
+                unsafe { Sleep(1000) }
+            }
+        }
+        unsafe { Sleep(10) }
+    }
+    1
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn probe_main() -> ! {
+    unsafe { ExitProcess(start()) }
+}
+
+// Disposable-prefix smoke test. No physical tracker or game required.
+fn check() -> Option<u32> {
+    let d = Pipe::open(DEFAULT, 0xc0000000)?;
+    let mut buf = [0; 520];
+    if !d.write(&1u32.to_le_bytes()) || d.read(&mut buf)? != sesp::discovery() {
+        return Some(4);
+    }
+    for marker in [MARKER, DEVICE] {
+        drop(Pipe::open(marker, 0x40000000)?)
+    }
+    for channel in [0x2711u32, 0x2712] {
+        let name = c"\\\\.\\pipe\\client_streamengineservices_headway";
+        let result = Pipe::create(name, 1)?;
+        let service = (0..100).find_map(|_| {
+            unsafe { Sleep(10) }
+            Pipe::open(SERVICE, 0x40000000)
+        })?;
+        let mut reg = [0; 64];
+        reg[..4].copy_from_slice(&channel.to_le_bytes());
+        let client = &name.to_bytes_with_nul()[9..];
+        reg[4..4 + client.len()].copy_from_slice(client);
+        if !service.write(&reg) || !result.connect() || result.read(&mut buf)? != 1u32.to_le_bytes()
+        {
+            return Some(5);
+        }
+        if channel == 0x2712 {
+            // The Linux test process sends yaw +30 and pitch -15 until HMOK.
+            // Verify delivery through the pipe, followed by timeout to neutral.
+            let mut moved = false;
+            for _ in 0..300 {
+                let frame = result.read(&mut buf)?;
+                if sesp::decode(frame)?.2 != 8 {
+                    return Some(6);
+                }
+                let pitch = f32::from_le_bytes(frame.get(56..60)?.try_into().ok()?);
+                let yaw = f32::from_le_bytes(frame.get(60..64)?.try_into().ok()?);
+                if (yaw - 30f32.to_radians()).abs() < 1e-5
+                    && (pitch + 15f32.to_radians()).abs() < 1e-5
+                {
+                    moved = true;
+                } else if moved && yaw == 0. && pitch == 0. {
+                    let report = unsafe {
+                        CreateFileA(
+                            c"C:/headway-provider.ok".as_ptr().cast(),
+                            0x40000000,
+                            0,
+                            0,
+                            1,
+                            0,
+                            0,
+                        )
+                    };
+                    if report == INVALID || !Pipe(report).write(b"POSE AND NEUTRAL") {
+                        return Some(9);
+                    }
+                    return Some(0);
+                }
+            }
+            return Some(10);
+        } else {
+            for kind in [2, 9, 11, 4, 6] {
+                let mut out = [0; 512];
+                let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
+                out[28] = kind;
+                if !service.write(&out[..len]) {
+                    return Some(7);
+                }
+                let (_, seq, reply) = sesp::decode(result.read(&mut buf)?)?;
+                if seq != 123 || reply != kind + 1 {
+                    return Some(8);
+                }
+            }
+        }
+    }
+    Some(0)
+}

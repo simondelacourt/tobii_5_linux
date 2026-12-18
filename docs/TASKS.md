@@ -4,6 +4,8 @@ Work in [roadmap](../ROADMAP.md) order. These are local planning references. Che
 
 ## Now
 
+- [ ] **Native Tobii output.** [ETS2 owns a connection to port 4455](TOBII.md#ets2-process-match). The [Rust provider](TOBII.md#rust-provider-experiment) passed disposable Proton tests. Verify stable device recognition in game. Compare tracking quality against the current Rust pipeline. Keep this independent of TrackIR setup.
+
 - [ ] **00 · Establish a Rust build.** The root workspace contains the motion library and replay example. Verify the replay command in a clean build. Run the first tests in a clean environment without Zig or a prototype checkout. Apply the [implementation policy](DESIGN.md#implementation-policy) to each dependency.
 
 - [ ] **01 · Establish a cab baseline.** Record the existing ETS2 (227300) prototype as a comparison. Check ETS2 and ATS (270880) separately through Proton with native Steam. Mark unavailable games untested. Record which way the cab moves for each axis and what happens after a turn. Save a versioned test report. If the game never responds, record that failure and continue with 02.

@@ -17,3 +17,7 @@ Codex adapted the published Linux TTP reader to Rust and implemented YuNet infer
 Codex implemented the offline MediaPipe conversion, native Rust 3D orientation fit and calibration rejection tests. Conversion parity was checked on synthetic tensors.
 
 Codex drew the Headway SVG icon and implemented GTK branding, desktop metadata, the GitHub test bundle script and the Actions workflow. No Flathub submission manifest is included.
+
+Codex added the per-game Proton setup and rollback flow, NPClient compatibility fields based on the published OpenTrack source and loopback acknowledgments. Setup tests use disposable game directories.
+
+Codex ported the head-tracking subset of njmill/tobii-linux’s TCP middleware and SESP pipe provider to Rust and added synthetic Linux and Proton tests. See [credits](ATTRIBUTION.md#experimental-tobii-provider).

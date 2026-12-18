@@ -57,3 +57,13 @@ dropdown popover row image { margin-left: 10px; color: #7ce1ca; }
 .error {color: #ffaba2;}
 
 .placement { background: #0d171f; color: white; }
+headerbar button.games {
+    background: #363e49;
+    color: #f7f8fa;
+    box-shadow: none;
+    text-shadow: none;
+    border: 0;
+    border-radius: 8px;
+    padding: 5px 12px;
+}
+headerbar button.games:hover { background: #47515e; }
