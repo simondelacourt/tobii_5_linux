@@ -186,9 +186,30 @@ fn callback(reg: &[u8]) -> Option<(u32, Pipe)> {
     path[..base.len()].copy_from_slice(base);
     path[base.len()..base.len() + name.len()].copy_from_slice(name);
     let client = Pipe::open(CStr::from_bytes_until_nul(&path).ok()?, 0x40000000)?;
-    client
-        .write(&1u32.to_le_bytes())
-        .then_some((channel, client))
+    Some((channel, client))
+}
+
+const COMMAND_CHANNEL: u32 = 0x2711;
+const POSE_CHANNEL: u32 = 0x2712;
+static NEXT_CALLBACK_ID: AtomicU32 = AtomicU32::new(0x10);
+static POSE_CALLBACKS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+
+struct PoseRegistration(&'static AtomicU32);
+impl PoseRegistration {
+    fn open(id: u32) -> Option<Self> {
+        POSE_CALLBACKS
+            .iter()
+            .find(|slot| {
+                slot.compare_exchange(0, id, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            })
+            .map(Self)
+    }
+}
+impl Drop for PoseRegistration {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
 }
 
 // A client can open a replacement pose channel before closing the old one.
@@ -220,7 +241,24 @@ extern "system" fn session(handle: usize) -> u32 {
     let Some((channel, client)) = service.read(&mut buf).and_then(callback) else {
         return 1;
     };
-    if channel == 0x2712 {
+    let Ok(id) = NEXT_CALLBACK_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        id.checked_add(1)
+    }) else {
+        return 2;
+    };
+    let pose_registration = if channel == POSE_CHANNEL {
+        let Some(registration) = PoseRegistration::open(id) else {
+            return 2;
+        };
+        Some(registration)
+    } else {
+        None
+    };
+    // Publish the pose ID before acknowledging it. Initialize can arrive immediately.
+    if !client.write(&id.to_le_bytes()) {
+        return 2;
+    }
+    if let Some(_registration) = pose_registration {
         event(b"pose channel\n");
         CLIENTS.fetch_add(1, Ordering::AcqRel);
         let mut seq = 1u32;
@@ -265,6 +303,12 @@ extern "system" fn session(handle: usize) -> u32 {
                 6 => b"head stop\n",
                 _ => &other,
             });
+            if kind == 2 && !sesp::initialize_channel(&bytes[..len]).is_some_and(|id| {
+                id != 0 && POSE_CALLBACKS.iter().any(|slot| slot.load(Ordering::Acquire) == id)
+            }) {
+                event(b"initialize pose callback unavailable\n");
+                return 3;
+            }
             match sesp::reply(&mut out, seq, kind, screen) {
                 Some(reply) if !client.write(reply) => return 4,
                 None => event(b"unsupported command\n"),
@@ -327,69 +371,80 @@ fn check() -> Option<u32> {
     for marker in [MARKER, DEVICE] {
         drop(Pipe::open(marker, 0x40000000)?)
     }
-    for channel in [0x2711u32, 0x2712] {
-        let name = c"\\\\.\\pipe\\client_streamengineservices_headway";
-        let result = Pipe::create(name, 1)?;
-        let service = (0..100).find_map(|_| {
-            unsafe { Sleep(10) }
-            Pipe::open(SERVICE, 0x40000000)
-        })?;
-        let mut reg = [0; 64];
-        reg[..4].copy_from_slice(&channel.to_le_bytes());
-        let client = &name.to_bytes_with_nul()[9..];
-        reg[4..4 + client.len()].copy_from_slice(client);
-        if !service.write(&reg) || !result.connect() || result.read(&mut buf)? != 1u32.to_le_bytes()
-        {
-            return Some(5);
+    let (command, command_reply, command_id) =
+        check_register(COMMAND_CHANNEL, c"\\\\.\\pipe\\client_streamengineservices_headway_command")?;
+    let (_pose, pose_reply, pose_id) =
+        check_register(POSE_CHANNEL, c"\\\\.\\pipe\\client_streamengineservices_headway_pose")?;
+    if command_id == 0 || pose_id == 0 || command_id == pose_id {
+        return Some(5);
+    }
+    let mut out = [0; 512];
+    if !command.write(sesp::initialize_request(&mut out, 123, pose_id)) {
+        return Some(7);
+    }
+    let (_, seq, kind) = sesp::decode(command_reply.read(&mut buf)?)?;
+    if (seq, kind) != (123, 3) {
+        return Some(8);
+    }
+    for kind in [9, 11, 4, 6] {
+        let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
+        out[28] = kind;
+        if !command.write(&out[..len]) {
+            return Some(7);
         }
-        if channel == 0x2712 {
-            // The Linux test process sends yaw +30 and pitch -15 until HMOK.
-            // Verify delivery through the pipe, followed by timeout to neutral.
-            let mut moved = false;
-            for _ in 0..300 {
-                let frame = result.read(&mut buf)?;
-                if sesp::decode(frame)?.2 != 8 {
-                    return Some(6);
-                }
-                let pitch = f32::from_le_bytes(frame.get(56..60)?.try_into().ok()?);
-                let yaw = f32::from_le_bytes(frame.get(60..64)?.try_into().ok()?);
-                if (yaw - 30f32.to_radians()).abs() < 1e-5
-                    && (pitch + 15f32.to_radians()).abs() < 1e-5
-                {
-                    moved = true;
-                } else if moved && yaw == 0. && pitch == 0. {
-                    let report = unsafe {
-                        CreateFileA(
-                            c"C:/headway-provider.ok".as_ptr().cast(),
-                            0x40000000,
-                            0,
-                            0,
-                            1,
-                            0,
-                            0,
-                        )
-                    };
-                    if report == INVALID || !Pipe(report).write(b"POSE AND NEUTRAL") {
-                        return Some(9);
-                    }
-                    return Some(0);
-                }
-            }
-            return Some(10);
-        } else {
-            for kind in [2, 9, 11, 4, 6] {
-                let mut out = [0; 512];
-                let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
-                out[28] = kind;
-                if !service.write(&out[..len]) {
-                    return Some(7);
-                }
-                let (_, seq, reply) = sesp::decode(result.read(&mut buf)?)?;
-                if seq != 123 || reply != kind + 1 {
-                    return Some(8);
-                }
-            }
+        let (_, seq, reply) = sesp::decode(command_reply.read(&mut buf)?)?;
+        if seq != 123 || reply != kind + 1 {
+            return Some(8);
         }
     }
-    Some(0)
+
+    // The Linux test process sends yaw +30 and pitch -15 until HMOK.
+    let mut moved = false;
+    for _ in 0..300 {
+        let frame = pose_reply.read(&mut buf)?;
+        if sesp::decode(frame)?.2 != 8 {
+            return Some(6);
+        }
+        let pitch = f32::from_le_bytes(frame.get(56..60)?.try_into().ok()?);
+        let yaw = f32::from_le_bytes(frame.get(60..64)?.try_into().ok()?);
+        if (yaw - 30f32.to_radians()).abs() < 1e-5
+            && (pitch + 15f32.to_radians()).abs() < 1e-5
+        {
+            moved = true;
+        } else if moved && yaw == 0. && pitch == 0. {
+            let report = unsafe {
+                CreateFileA(
+                    c"C:/headway-provider.ok".as_ptr().cast(),
+                    0x40000000,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                )
+            };
+            if report == INVALID || !Pipe(report).write(b"POSE AND NEUTRAL") {
+                return Some(9);
+            }
+            return Some(0);
+        }
+    }
+    Some(10)
+}
+
+fn check_register(channel: u32, name: &CStr) -> Option<(Pipe, Pipe, u32)> {
+    let result = Pipe::create(name, 1)?;
+    let service = (0..100).find_map(|_| {
+        unsafe { Sleep(10) }
+        Pipe::open(SERVICE, 0x40000000)
+    })?;
+    let mut reg = [0; 96];
+    reg[..4].copy_from_slice(&channel.to_le_bytes());
+    let client = &name.to_bytes_with_nul()[9..];
+    reg[4..4 + client.len()].copy_from_slice(client);
+    if !service.write(&reg) || !result.connect() {
+        return None;
+    }
+    let id = u32::from_le_bytes(result.read(&mut [0; 4])?.try_into().ok()?);
+    Some((service, result, id))
 }

@@ -21,6 +21,20 @@ fn half(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize)
 }
 
+fn field(data: &[u8], object: usize, index: usize, width: usize) -> Option<usize> {
+    let vtable = object.checked_add_signed(-(word(data, object)? as i32 as isize))?;
+    let len = half(data, vtable)?;
+    let object_len = half(data, vtable + 2)?;
+    let slot = 4 + 2 * index;
+    if object < 4 || vtable.checked_add(len)? > data.len()
+        || object.checked_add(object_len)? > data.len() || slot + 2 > len
+    {
+        return None;
+    }
+    let offset = half(data, vtable + slot)?;
+    (offset >= 4 && offset + width <= object_len).then_some(object + offset)
+}
+
 // Returns the consumed length too, since a pipe message can batch frames.
 pub fn decode(frame: &[u8]) -> Option<(usize, u32, u8)> {
     let size = word(frame, 4)?;
@@ -30,18 +44,23 @@ pub fn decode(frame: &[u8]) -> Option<(usize, u32, u8)> {
     let end = 12 + size as usize;
     let data = frame.get(12..end)?;
     let root = word(data, 0)? as usize;
-    let vt = root.checked_add_signed(-(word(data, root)? as i32 as isize))?;
-    let len = half(data, vt)?;
-    let obj_len = half(data, vt + 2)?;
-    if len < 10 || root < 4 || vt.checked_add(len)? > data.len() || root + obj_len > data.len() {
+    let seq = word(data, field(data, root, 0, 4)?)?;
+    let kind = data[field(data, root, 1, 1)?];
+    Some((end, seq, kind))
+}
+
+pub fn initialize_channel(frame: &[u8]) -> Option<u32> {
+    let (end, _, 2) = decode(frame)? else {
+        return None;
+    };
+    let data = &frame[12..end];
+    let root = word(data, 0)? as usize;
+    let body_field = field(data, root, 2, 4)?;
+    let body = body_field.checked_add(word(data, body_field)? as usize)?;
+    if word(data, field(data, body, 0, 4)?)? != 8 {
         return None;
     }
-    let seq = half(data, vt + 4)?;
-    let kind = half(data, vt + 6)?;
-    if seq < 4 || kind < 4 || seq + 4 > obj_len || kind >= obj_len {
-        return None;
-    }
-    Some((end, word(data, root + seq)?, data[root + kind]))
+    word(data, field(data, body, 1, 4)?)
 }
 
 fn put(out: &mut [u8], at: usize, value: u32) {
@@ -80,18 +99,21 @@ fn encode(out: &mut [u8; 512], seq: u32, kind: u8, body: impl FnOnce(&mut [u8]) 
     &out[..12 + len]
 }
 
+// Used by the disposable-prefix fixture to exercise the observed client exchange.
+pub fn initialize_request(out: &mut [u8; 512], seq: u32, pose_channel: u32) -> &[u8] {
+    encode(out, seq, 2, |p| {
+        put(p, 24, 8);
+        put(p, 28, pose_channel);
+        table(p, 20, 40, 12, &[4, 8])
+    })
+}
+
 pub fn reply(out: &mut [u8; 512], seq: u32, request: u8, screen: [u32; 2]) -> Option<&[u8]> {
     match request {
         2 => Some(encode(out, seq, 3, |p| {
-            // Leave room for all 16 vtable entries before the wrapper.
-            p[24..39].fill(1);
-            table(
-                p,
-                20,
-                40,
-                20,
-                &[0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
-            )
+            // Stock TGI 7.3.0.14 exposes only these three capability fields.
+            p[24..27].fill(1);
+            table(p, 20, 28, 7, &[0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 6])
         })),
         9 => Some(encode(out, seq, 10, |p| {
             put(p, 32, screen[0]);
