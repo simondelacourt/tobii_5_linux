@@ -1,6 +1,6 @@
-# Head tracking concept
+# Headway
 
-Run `cargo run --locked --manifest-path concept/Cargo.toml` from the repository root with Rust, pkg-config and GTK4 development libraries installed.
+Run `cargo run --locked --manifest-path concept/Cargo.toml` from the repository root with Rust, pkg-config, glib-compile-resources and GTK4 development libraries installed.
 
 ## Use the controls
 

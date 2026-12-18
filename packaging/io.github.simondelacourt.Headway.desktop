@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Headway
+Comment=Calibrate and preview head tracking for simulators
+Exec=headway
+Icon=io.github.simondelacourt.Headway
+Categories=Utility;GTK;
+Keywords=Tobii;Simulator;Head tracking;Flight;Driving;
+StartupNotify=true

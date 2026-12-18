@@ -455,7 +455,7 @@ name = "head-motion"
 version = "0.1.0"
 
 [[package]]
-name = "head-tracking-concept"
+name = "headway"
 version = "0.1.0"
 dependencies = [
  "gtk4",

@@ -1,15 +1,34 @@
 # Release process
 
-Flathub is the primary install and update channel for the native Linux x86_64 app. GitHub hosts test builds, release history and fallback downloads. This workflow is planned. Automation starts once the Rust workspace and Flatpak manifest exist.
+[Headway Flatpak](../.github/workflows/flatpak.yml) builds x86_64 test bundles on branch pushes, pull requests and manual runs. Artifacts expire after three days. Tag releases and Flathub publication are planned separately.
+
+## Test a bundle
+
+Extract the GitHub Actions artifact and run these commands from the extracted directory with Flatpak 1.16 or later and Flathub configured.
+
+```sh
+sha256sum -c Headway.flatpak.sha256
+flatpak install --user ./Headway.flatpak
+flatpak run io.github.simondelacourt.Headway --check-runtime
+flatpak run io.github.simondelacourt.Headway
+```
+
+The check loads both models without starting the camera. The test branch uses GNOME 50. The bundle includes the Linux app and CPU runtime. Game integration still needs the [separate receiver](../bridge/README.md). Sandbox profiles and calibration start fresh and are stored separately from native builds.
+
+The app requests raw USB access for libusb, network sharing for loopback pose delivery, graphics acceleration and desktop display access. The USB and network permissions are broader than a single tracker or localhost. Host device permissions still apply. The test bundle installs no udev rules and changes no games.
+
+## Build locally
+
+Run `bash packaging/build-flatpak.sh` from the checkout on x86_64 Linux with Rust 1.94, GTK4 and libusb development files, GLib tools, pkg-config, curl, desktop-file-utils and Flatpak 1.16 or later. This stages a release binary built on the host. The workflow pins a Debian 13 build environment for runtime compatibility. It checks the ONNX Runtime archive checksum and loads the models before export. The bundle and checksum are written under `dist/`.
 
 ## Flathub readiness
 
-- Choose a permanent application ID and independent branding early. Prepare an icon, desktop entry, AppStream metadata, screenshots and licence notices.
+- Confirm ownership of io.github.simondelacourt.Headway, prepare screenshots and review the AppStream metadata and licence notices.
 - During the first sandbox experiment, test device access and virtual input on a clean Bazzite host. A preinstalled udev rule or elevated permissions can hide first-run failures. Record every prompt and host step. Aim for installation and updates through the software center without terminal commands.
 - Review [Flathub requirements](https://docs.flathub.org/docs/for-app-authors/requirements) before packaging. Use publicly available, pinned sources and verify an offline build with dependencies available. Keep the GitHub bundle out of the Flathub build inputs.
 - Under the [generative AI policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy), a human must author the Flathub manifest without AI assistance and personally handle the submission and review correspondence. Track the affected parts and approximate extent of AI-generated material included in the application or packaging for disclosure. Acceptance is subject to review.
 
-## From a change to a download
+## Planned release automation
 
 | Trigger | GitHub Actions | What users see |
 | --- | --- | --- |

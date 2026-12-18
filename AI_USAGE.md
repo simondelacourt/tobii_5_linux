@@ -15,3 +15,5 @@ Before submitting to Flathub, check the [current policy](https://docs.flathub.or
 Codex adapted the published Linux TTP reader to Rust and implemented YuNet inference, smoothing, placement and calibration. Hardware checks measured cadence and aggregate detections. Synthetic observations exercised dropout and calibration. Real turn accuracy and in-game behavior remain unverified. See [credits](ATTRIBUTION.md).
 
 Codex implemented the offline MediaPipe conversion, native Rust 3D orientation fit and calibration rejection tests. Conversion parity was checked on synthetic tensors.
+
+Codex drew the Headway SVG icon and implemented GTK branding, desktop metadata, the GitHub test bundle script and the Actions workflow. No Flathub submission manifest is included.

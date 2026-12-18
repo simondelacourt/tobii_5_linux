@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.simondelacourt.Headway</id>
+  <name>Headway</name>
+  <summary>Control your simulator view with head movements</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>Use a Tobii Eye Tracker 5 on Linux to preview head movements, calibrate your range and adjust sensitivity. Try simulated movement without a tracker.</p>
+    <p>Game output is experimental and requires a separate compatible receiver.</p>
+  </description>
+  <launchable type="desktop-id">io.github.simondelacourt.Headway.desktop</launchable>
+  <url type="homepage">https://github.com/simondelacourt/tobii_5_linux</url>
+  <provides><binary>headway</binary></provides>
+</component>

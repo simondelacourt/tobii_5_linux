@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/io/github/simondelacourt/Headway/icons/scalable/apps">
+    <file>io.github.simondelacourt.Headway.svg</file>
+  </gresource>
+</gresources>

@@ -114,13 +114,16 @@ fn layout_and_profiles() {
     assert!(std::path::Path::new(&config).starts_with(std::env::temp_dir()));
     assert!(!Profiles::path().exists());
     gtk::init().unwrap();
+    gtk::gio::resources_register_include!("headway.gresource").unwrap();
     let app = gtk::Application::builder()
+        .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gtk::gio::Cancellable>).unwrap();
     build(&app);
     settle();
-    let win = window("Head tracking · Concept");
+    let win = window("Headway");
+    assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&win)).has_icon(APP_ID));
     let surface = win.surface().unwrap();
     let mon = surface
         .display()

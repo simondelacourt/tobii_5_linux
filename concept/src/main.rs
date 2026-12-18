@@ -270,6 +270,8 @@ fn persist(profiles: &Profiles, status: &gtk::Label) {
         status.set_text("Preset");
     }
 }
+const APP_ID: &str = "io.github.simondelacourt.Headway";
+
 fn build(app: &gtk::Application) {
     if let Some(window) = app.active_window() {
         window.present();
@@ -284,12 +286,18 @@ fn build(app: &gtk::Application) {
     );
     let win = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Head tracking · Concept")
+        .title("Headway")
+        .icon_name(APP_ID)
         .default_width(866)
         .default_height(704)
         .build();
     let bar = gtk::HeaderBar::new();
-    bar.set_title_widget(Some(&text("Head tracking", "strong")));
+    let title = gtk::Box::new(Horizontal, 8);
+    let logo = gtk::Image::from_icon_name(APP_ID);
+    logo.set_pixel_size(28);
+    title.append(&logo);
+    title.append(&text("Headway", "strong"));
+    bar.set_title_widget(Some(&title));
     let badge = text("Simulation", "badge");
     bar.pack_start(&badge);
     win.set_titlebar(Some(&bar));
@@ -801,9 +809,18 @@ fn build(app: &gtk::Application) {
     win.present();
 }
 fn main() -> glib::ExitCode {
-    let app = gtk::Application::builder()
-        .application_id("io.github.simondelacourt.HeadTrackingConcept")
-        .build();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-runtime")) {
+        return match head_camera::Tracker::new() {
+            Ok(_) => glib::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Cannot load tracking models: {e}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
+    glib::set_application_name("Headway");
+    gtk::gio::resources_register_include!("headway.gresource").expect("embedded Headway icon");
+    let app = gtk::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build);
     app.run()
 }

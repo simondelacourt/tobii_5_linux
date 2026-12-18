@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="shell" x1="0" x2=".28" y1="0" y2="1">
+      <stop stop-color="#f8ffff"/><stop offset=".62" stop-color="#c1d9e2"/><stop offset="1" stop-color="#88a8bb"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".2" y2="1">
+      <stop stop-color="#213d51"/><stop offset="1" stop-color="#071724"/>
+    </linearGradient>
+    <linearGradient id="arc" x2="1" y2=".4">
+      <stop stop-color="#16877f"/><stop offset=".58" stop-color="#34dbc2"/><stop offset="1" stop-color="#89ffe5"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="12" width="114" height="111" rx="33" fill="#081521"/>
+  <rect x="7" y="6" width="114" height="111" rx="33" fill="url(#glass)"/>
+  <path d="M22 56a43 43 0 0 1 77-18" fill="none" stroke="url(#arc)" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="100" cy="39" r="7" fill="#8affdf"/>
+  <path d="M32 68C32 45 45 34 64 34s32 11 32 34v8c0 21-12 30-32 30S32 97 32 76Z" fill="#54798e"/>
+  <path d="M32 65C32 44 45 32 64 32s32 12 32 33v8c0 20-12 28-32 28S32 93 32 73Z" fill="url(#shell)"/>
+  <rect x="37" y="54" width="54" height="32" rx="14" fill="#e1f3fc"/>
+  <rect x="37" y="52" width="54" height="32" rx="14" fill="url(#glass)"/>
+  <path d="M54 62v12m20-12v12" fill="none" stroke="#62fddb" stroke-linecap="round" stroke-width="7"/>
+</svg>
