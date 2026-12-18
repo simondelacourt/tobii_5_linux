@@ -8,6 +8,8 @@ On the Windows machine, the probe loaded the installed ETS2 DLL and the real Tob
 
 On a second Windows run, the probe stayed connected and reported 641 pose reads. During that run, Windows exposed two distinct callback pipes named `client_streamengineservices_<probe-PID>_<suffix>` and one named `client_TOBIIPRP-IS5FF-<serial>_<probe-PID>_<suffix>`. These were matched to the probe PID by name. This observation establishes the pipe families the SDK used, with message contents and the role of each callback still unverified.
 
+See the [protocol reference](TOBII-PROTOCOL.md) for the TCP header, TTP object IDs, SESP callback registration and pose layout.
+
 ## Build the probe
 
 From the repository root in an x64 Visual Studio developer prompt, build the standalone probe with the Windows SDK. Copy the resulting executable to the Linux test host. The game supplies its own DLL at runtime.
