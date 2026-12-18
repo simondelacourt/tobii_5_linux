@@ -13,3 +13,9 @@ The first target is Euro Truck Simulator 2 through Steam Proton. Install one Fla
 - [Verification plan](docs/TESTING.md) explains how to reproduce the tracking issues and test in the cab.
 
 The first decision is whether a small, source-built component can deliver predictable poses to ETS2 under Proton. In parallel, establish whether the built-in infrared sensor provides usable images on Linux. Both experiments can proceed without a full settings app.
+
+## Credits and licensing
+
+The Linux prototype builds on the work of [Aetherall’s tobiifree](https://github.com/Aetherall/tobiifree) and [Ridoc’s TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux). See [credits and source provenance](ATTRIBUTION.md) and [AI assistance](AI_USAGE.md).
+
+This project is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Third-party materials retain their respective licences and notices.
