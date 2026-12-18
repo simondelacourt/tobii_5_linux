@@ -8,7 +8,7 @@ const SIDE: usize = 192;
 pub struct Tracker {
     detector: Detector,
     mesh: Session,
-    crop: Option<[f32; 3]>,
+    region: FaceRegion,
 }
 
 impl Tracker {
@@ -23,34 +23,22 @@ impl Tracker {
         Ok(Self {
             detector,
             mesh,
-            crop: None,
+            region: FaceRegion::default(),
         })
     }
 
     /// Camera-relative yaw and pitch in radians. A failed fit is a missed frame.
     pub fn direction(&mut self, frame: &Image) -> io::Result<Option<[f64; 2]>> {
-        let Some(face) = self
+        let detected = self
             .detector
             .detect(frame)?
-            .filter(|f| f.confidence >= 0.65)
-        else {
-            self.crop = None;
-            return Ok(None);
-        };
-        let Some(mut region) = crop(&face) else {
-            return Ok(None);
-        };
-        if let Some(old) = self.crop {
-            let distance = (region[0] - old[0]).hypot(region[1] - old[1]);
-            if distance < old[2] * 0.15 && (region[2] - old[2]).abs() < old[2] * 0.3 {
-                for i in 0..3 {
-                    region[i] = old[i] * 0.7 + region[i] * 0.3;
-                }
-            }
-        }
-        let result = self.fit_region(frame, region)?;
-        self.crop = result.map(|_| region);
-        Ok(result)
+            .filter(|face| face.confidence >= 0.65)
+            .as_ref()
+            .and_then(crop);
+        let mut region = std::mem::take(&mut self.region);
+        let result = region.track(detected, |region| self.fit_region(frame, region));
+        self.region = region;
+        result
     }
 
     fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<[f64; 2]>> {
@@ -70,6 +58,52 @@ impl Tracker {
             None
         };
         Ok(result)
+    }
+}
+
+#[derive(Default)]
+struct FaceRegion {
+    last_good: Option<[f32; 3]>,
+    misses: u8,
+}
+
+impl FaceRegion {
+    fn track(
+        &mut self,
+        detected: Option<[f32; 3]>,
+        mut fit: impl FnMut([f32; 3]) -> io::Result<Option<[f64; 2]>>,
+    ) -> io::Result<Option<[f64; 2]>> {
+        if let Some(mut region) = detected {
+            if let Some(old) = self.last_good {
+                let distance = (region[0] - old[0]).hypot(region[1] - old[1]);
+                if distance < old[2] * 0.15 && (region[2] - old[2]).abs() < old[2] * 0.3 {
+                    for i in 0..3 {
+                        region[i] = old[i] * 0.7 + region[i] * 0.3;
+                    }
+                }
+            }
+            if let Some(angles) = fit(region)? {
+                self.last_good = Some(region);
+                self.misses = 0;
+                return Ok(Some(angles));
+            }
+        }
+
+        // Recheck the last reliable region with a wider crop. A steep tilt can
+        // move the face in the image or hide features used by the detector.
+        // The landmark confidence check still applies to every retry.
+        if let Some([x, y, side]) = self.last_good {
+            if let Some(angles) = fit([x, y, side * 1.15])? {
+                self.misses = 0;
+                return Ok(Some(angles));
+            }
+            self.misses += 1;
+            if self.misses >= 4 {
+                self.last_good = None;
+                self.misses = 0;
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -201,6 +235,42 @@ fn orientation(xyz: &[f32]) -> Option<[f64; 2]> {
 }
 
 #[test]
+fn reacquires_a_tilted_face_in_the_last_region_without_holding_stale_poses() {
+    let mut tracking = FaceRegion::default();
+    let region = [100., 80., 200.];
+    let neutral = [0., 0.];
+    let nod = [0., 0.3];
+    assert_eq!(
+        tracking.track(Some(region), |_| Ok(Some(neutral))).unwrap(),
+        Some(neutral)
+    );
+    for _ in 0..8 {
+        assert_eq!(
+            tracking
+                .track(None, |region| {
+                    assert_eq!(region, [100., 80., 230.]);
+                    Ok(Some(nod))
+                })
+                .unwrap(),
+            Some(nod)
+        );
+    }
+    for _ in 0..4 {
+        assert_eq!(tracking.track(None, |_| Ok(None)).unwrap(), None);
+    }
+    assert_eq!(
+        tracking
+            .track(None, |_| panic!("expired region must not be used"))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        tracking.track(Some(region), |_| Ok(Some(neutral))).unwrap(),
+        Some(neutral)
+    );
+}
+
+#[test]
 fn separates_turns_and_nods_at_different_scales() {
     for (yaw, pitch, scale) in [(0.4_f64, 0.0_f64, 3.), (0., -0.3, 7.), (-0.2, 0.25, 5.)] {
         let mut xyz = vec![0.; 468 * 3];
@@ -230,6 +300,11 @@ fn no_pose_on_blank_input() {
     };
     let mut tracker = Tracker::new().unwrap();
     assert!(tracker.direction(&image).unwrap().is_none());
+    tracker.region.last_good = Some([140., 140., 200.]);
+    for _ in 0..4 {
+        assert!(tracker.direction(&image).unwrap().is_none());
+    }
+    assert!(tracker.region.last_good.is_none());
     assert!(
         tracker
             .fit_region(&image, [140., 140., 200.])

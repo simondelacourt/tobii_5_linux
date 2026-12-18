@@ -2,6 +2,7 @@
 //! Each game adapter must verify its own axis conventions.
 
 pub mod sender;
+pub mod tobii;
 pub mod wire;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {

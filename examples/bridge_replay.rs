@@ -6,7 +6,11 @@ use std::{
 };
 
 fn main() -> std::io::Result<()> {
-    let sender = Sender::open()?;
+    let sender = match std::env::args().nth(1).as_deref() {
+        None => Sender::open()?,
+        Some("--native") => Sender::open_on(head_motion::wire::NATIVE_PORT)?,
+        _ => return Err(std::io::Error::other("Expected optional --native")),
+    };
     for (hold, pose) in test_sequence() {
         println!("Yaw {}°, pitch {}°", pose.yaw, pose.pitch);
         let end = Instant::now() + hold;

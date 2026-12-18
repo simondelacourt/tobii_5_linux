@@ -1,10 +1,12 @@
 mod capture;
+mod debug_log;
+mod game_output;
 mod games;
 mod infrared;
 mod live;
 mod motion;
 mod placement;
-use head_motion::sender::Sender;
+use game_output::Mode;
 use motion::Motion;
 use std::time::Duration;
 mod profiles;
@@ -270,6 +272,79 @@ fn build(app: &gtk::Application) {
     let state = text("Tracker off", "on");
     state.set_wrap(true);
     let motion = Rc::new(RefCell::new(Motion::default()));
+    motion.borrow_mut().mode = Mode::load();
+    debug_log::record(format_args!(
+        "session_started version={} saved_mode={}",
+        env!("CARGO_PKG_VERSION"),
+        motion.borrow().mode.log_name()
+    ));
+    win.connect_is_active_notify(|win| {
+        debug_log::record(format_args!("window_focus active={}", win.is_active()));
+    });
+    let modes = gtk::Box::new(Vertical, 6);
+    modes.add_css_class("actions");
+    let output_heading = row();
+    let output_label = text("Game output", "strong");
+    output_label.set_hexpand(true);
+    output_heading.append(&output_label);
+    let copy_log = gtk::Button::with_label("Copy debug log");
+    copy_log.set_tooltip_text(Some(&debug_log::path().to_string_lossy()));
+    copy_log.connect_clicked(|button| match debug_log::read() {
+        Ok(log) => {
+            button.display().clipboard().set_text(&log);
+            button.set_label("Debug log copied");
+        }
+        Err(error) => {
+            button.set_label("Could not read log");
+            button.set_tooltip_text(Some(&error.to_string()));
+        }
+    });
+    output_heading.append(&copy_log);
+    modes.append(&output_heading);
+    let trackir = gtk::CheckButton::with_label("TrackIR");
+    let native = gtk::CheckButton::with_label("Native Tobii (experimental)");
+    native.set_group(Some(&trackir));
+    match motion.borrow().mode {
+        Mode::TrackIr => trackir.set_active(true),
+        Mode::NativeTobii => native.set_active(true),
+    }
+    modes.append(&trackir);
+    modes.append(&native);
+    let native_setup = gtk::Button::with_label("Set up Native Tobii…");
+    native_setup.set_halign(gtk::Align::Start);
+    native_setup.set_visible(native.is_active());
+    modes.append(&native_setup);
+    let weak = win.downgrade();
+    native_setup.connect_clicked(move |_| {
+        if let Some(win) = weak.upgrade() {
+            game_output::native_setup(&win);
+        }
+    });
+    for (button, mode) in [(&trackir, Mode::TrackIr), (&native, Mode::NativeTobii)] {
+        let motion = motion.clone();
+        let setup = native_setup.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                let mut motion = motion.borrow_mut();
+                if motion.mode == mode {
+                    return;
+                }
+                debug_log::record(format_args!(
+                    "mode_changed source=radio from={} to={} output_active={}",
+                    motion.mode.log_name(),
+                    mode.log_name(),
+                    motion.sender.is_some()
+                ));
+                motion.stop("mode-change");
+                motion.mode = mode;
+                motion.error = mode.save().err().map(|error| {
+                    debug_log::record(format_args!("mode_save_failed error={:?}", error.kind()));
+                    format!("Could not save output mode. {error}")
+                });
+                setup.set_visible(mode == Mode::NativeTobii);
+            }
+        });
+    }
     let output = gtk::Button::with_label("Start output");
     output.set_sensitive(false);
     output.add_css_class("accent");
@@ -288,6 +363,7 @@ fn build(app: &gtk::Application) {
     actions.append(&output);
     preview.append(&actions);
     body.append(&preview);
+    body.append(&modes);
     let lower = row();
     lower.set_spacing(14);
     let settings = panel();
@@ -348,7 +424,7 @@ fn build(app: &gtk::Application) {
     calibrate.connect_clicked(move |_| {
         if let Some(win) = weak.upgrade() {
             let mut m = m.borrow_mut();
-            m.stop();
+            m.stop("calibration");
             drop(m);
             placement::wizard(&win, m_for_wizard.clone(), hint.clone())
         }
@@ -496,7 +572,8 @@ fn build(app: &gtk::Application) {
             id.remove();
         }
         let mut m = m.borrow_mut();
-        m.stop();
+        m.stop("window-closed");
+        debug_log::record(format_args!("session_closed"));
         m.live = None;
         drop(m);
         if let Some(id) = pending.take() {
@@ -542,14 +619,21 @@ fn build(app: &gtk::Application) {
     tracker_input.connect_clicked(move |_| {
         pause_input.set_active(false);
         let mut m = m.borrow_mut();
-        m.stop();
-
+        m.stop("tracker-toggle");
         m.error = None;
         if m.live.take().is_none() {
             match live::Live::open() {
-                Ok(source) => m.live = Some(source),
-                Err(e) => m.error = Some(e.to_string()),
+                Ok(source) => {
+                    debug_log::record(format_args!("tracker_started"));
+                    m.live = Some(source);
+                }
+                Err(error) => {
+                    debug_log::record(format_args!("tracker_start_failed error={error}"));
+                    m.error = Some(error.to_string());
+                }
             }
+        } else {
+            debug_log::record(format_args!("tracker_stopped"));
         }
     });
     let m = motion.clone();
@@ -558,21 +642,40 @@ fn build(app: &gtk::Application) {
         let mut m = m.borrow_mut();
         m.error = None;
         if m.sender.is_some() {
-            m.stop();
+            m.stop("stop-button");
         } else {
-            match Sender::open() {
-                Ok(sender) => {
-                    m.sender = Some(sender);
+            let mode = m.mode;
+            let result = match mode {
+                Mode::TrackIr => m.start_output(None),
+                Mode::NativeTobii => (|| {
+                    let win = parent
+                        .upgrade()
+                        .ok_or_else(|| std::io::Error::other("Window closed."))?;
+                    let size = game_output::screen_size(&win)?;
+                    game_output::install_helper()?;
+                    m.start_output(Some(size))
+                })(),
+            };
+            match result {
+                Ok(()) if mode == Mode::TrackIr => {
                     drop(m);
                     if let Some(win) = parent.upgrade() {
                         games::review_updates(&win);
                     }
                 }
-                Err(e) => m.error = Some(e.to_string()),
+                Ok(()) => {}
+                Err(error) => {
+                    debug_log::record(format_args!(
+                        "output_start_failed mode={} error={error}",
+                        mode.log_name()
+                    ));
+                    m.error = Some(error.to_string());
+                }
             }
         }
     });
     pause.connect_toggled(move |b| {
+        debug_log::record(format_args!("pause_changed paused={}", b.is_active()));
         b.set_label(if b.is_active() { "Resume" } else { "Pause" });
     });
 
@@ -588,7 +691,8 @@ fn build(app: &gtk::Application) {
             let label = match m.tick(profile.values, profile.invert, paused) {
                 Ok(label) => label,
                 Err(e) => {
-                    m.stop();
+                    debug_log::record(format_args!("tracking_or_output_error error={e}"));
+                    m.stop("tracking-or-output-error");
                     m.live = None;
                     m.last = head_motion::Pose::default();
                     m.error = Some(e.to_string());
@@ -676,7 +780,10 @@ fn build(app: &gtk::Application) {
                 if m.was_connected {
                     "Game not responding. Return to the game to resume tracking."
                 } else {
-                    "Open Games for setup, or launch your configured game."
+                    match m.mode {
+                        Mode::TrackIr => "Open Games for setup, or launch your configured game.",
+                        Mode::NativeTobii => "Launch your game with the Native Tobii Steam option.",
+                    }
                 }
             } else if live {
                 "Face forward, then select Recenter."

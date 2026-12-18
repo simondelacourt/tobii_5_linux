@@ -108,12 +108,27 @@ pub fn initialize_request(out: &mut [u8; 512], seq: u32, pose_channel: u32) -> &
     })
 }
 
+#[cfg(test)]
+pub fn windows_initialize_reply(out: &mut [u8; 512], seq: u32) -> &[u8] {
+    encode(out, seq, 3, |p| {
+        p[24..27].fill(1);
+        table(p, 20, 28, 7, &[0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 6])
+    })
+}
+
 pub fn reply(out: &mut [u8; 512], seq: u32, request: u8, screen: [u32; 2]) -> Option<&[u8]> {
     match request {
         2 => Some(encode(out, seq, 3, |p| {
-            // Stock TGI 7.3.0.14 exposes only these three capability fields.
-            p[24..27].fill(1);
-            table(p, 20, 28, 7, &[0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 6])
+            // The stock ETS2 DLL under Proton requests head poses with this
+            // capability layout. The shorter Windows capture stops at Initialize.
+            p[24..39].fill(1);
+            table(
+                p,
+                20,
+                40,
+                20,
+                &[0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+            )
         })),
         9 => Some(encode(out, seq, 10, |p| {
             put(p, 32, screen[0]);

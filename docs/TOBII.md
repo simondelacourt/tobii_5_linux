@@ -3,7 +3,7 @@
 Headway should provide the same calibrated head movement through the game's
 existing Tobii integration. Keep the current output available for comparison.
 The experimental Rust provider delivers poses to a synthetic Wine client.
-ETS2 still reported no hardware in the final startup trial. Cab movement remains unverified.
+The earlier startup trials below stopped at hardware detection. The updated provider later reached [synthetic cab movement in ETS2](TOBII-PROBE.md#cab-movement-investigation).
 
 ## Evidence
 
@@ -125,7 +125,7 @@ before the isolated tests. For example, on a host with native Steam and
 Proton 11 installed, run from the project root:
 
 ```sh
-cargo test --locked -p head-motion --example tobii_provider
+cargo test --locked -p head-motion --lib tobii::tests
 unshare --user --map-root-user --net bash -ec '
   ip link set lo up
   HEADWAY_PROTON=11 STEAM_ROOT="$HOME/.local/share/Steam" PROBE_DIR="$(mktemp -d)" \

@@ -1,5 +1,6 @@
 //! Versioned loopback datagram. Angles are degrees and time is Unix milliseconds.
 pub const PORT: u16 = 45871;
+pub const NATIVE_PORT: u16 = 45872;
 pub const ACK: &[u8; 4] = b"HMOK";
 pub const SIZE: usize = 20;
 pub const MAX_AGE_MS: u64 = 250;

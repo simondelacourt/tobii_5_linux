@@ -9,13 +9,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub struct Sender(UdpSocket, Option<Instant>);
+pub struct Sender(UdpSocket, Option<Instant>, u16);
 
 impl Sender {
     pub fn open() -> io::Result<Self> {
+        Self::open_on(PORT)
+    }
+
+    pub fn open_on(port: u16) -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         socket.set_nonblocking(true)?;
-        Ok(Self(socket, None))
+        Ok(Self(socket, None, port))
     }
 
     pub fn connected(&mut self) -> bool {
@@ -24,7 +28,7 @@ impl Sender {
             let Ok((len, peer)) = self.0.recv_from(&mut buf) else {
                 break;
             };
-            if peer.port() == PORT
+            if peer.port() == self.2
                 && peer.ip() == Ipv4Addr::LOCALHOST
                 && &buf[..len] == crate::wire::ACK
             {
@@ -46,7 +50,7 @@ impl Sender {
             pitch: pose.pitch as f32,
         };
         self.0
-            .send_to(&sample.encode(), (Ipv4Addr::LOCALHOST, PORT))?;
+            .send_to(&sample.encode(), (Ipv4Addr::LOCALHOST, self.2))?;
         Ok(())
     }
 }

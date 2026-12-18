@@ -25,6 +25,21 @@ For an external source, explicitly set `HEAD_MOTION_INPUT_PORT` to a free localh
 
 ## Game output
 
+Choose **TrackIR** or **Native Tobii (experimental)** under **Game output**. Headway remembers the selection. Switching modes stops the current output. Select **Start output** to start the newly selected mode.
+
+### Native Tobii
+
+Use this mode with a game that integrates Tobii directly. Synthetic cab movement was verified in ETS2 under Proton 11. The physical tracker and ATS still need end-to-end testing.
+
+1. Select **Native Tobii (experimental)** and **Set up Native Tobii…**.
+2. Select **Copy Steam launch option**. Paste it under the game’s **Properties → General → Launch Options** in Steam. If you already have options, preserve them and put the generated assignment before `%command%`.
+3. Place Headway on the display where the game will run. Select **Use tracker**, then **Start output**, then launch the game.
+4. To go back to TrackIR, remove the Native Tobii assignment from the game’s Steam launch options and select **TrackIR** in Headway.
+
+Native Tobii uses TCP 4455 for loopback discovery and UDP 45872 for head poses. The Steam launch option starts Headway’s source-built helper in the game’s Proton session. The connection uses the Tobii DLL bundled with the game. Headway does not edit the game’s registry, settings or controls for this mode. Native Tobii support with Steam installed as a Flatpak still needs testing.
+
+### TrackIR
+
 Development Flatpaks with **Games** include a source-built receiver for 64-bit Proton games that use TrackIR. The published v0.1.0-rc.1 bundle does not include it. For a native source build, [build the receiver](../bridge/README.md) first.
 
 1. Launch the game with Proton once, then exit normally. Keep it closed during setup and removal.
@@ -38,6 +53,12 @@ Compatibility is experimental. The isolated test client accepts Headway's identi
 - **Pause** centers output and suspends sending. Camera capture continues. The live camera uses the median of three frames to reject isolated jumps. Small fluctuations are damped independently on each axis, with faster response during turns. Brief misses hold the last turn for 140 ms, then the view eases toward neutral. At 550 ms without a face, sending suspends until tracking resumes. External UDP expires after 250 ms. Switching input, calibrating or closing stops output.
 
 Use **Save as…** to create a named profile from the sliders. Custom profiles save automatically. The three presets reset at launch. The last selected profile is restored from `$XDG_CONFIG_HOME/head-tracking-concept/profiles.ini` (normally under `~/.config`).
+
+## Debug log
+
+Select **Copy debug log** under **Game output** after reproducing a mode change or disconnect. The local log records saved mode at startup, radio selection changes, window focus, output start and stop reasons, game acknowledgement changes and Native Tobii discovery events. It excludes camera frames and pose samples.
+
+Headway writes `headway/debug.log` under `$XDG_DATA_HOME`, keeps one rotated copy and copies both files in chronological order. In the Flatpak, the host file is under `~/.var/app/io.github.simondelacourt.Headway/data/headway/`.
 
 ## Product direction
 

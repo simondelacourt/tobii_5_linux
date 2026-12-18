@@ -10,7 +10,11 @@ mod runtime;
 mod sesp;
 #[allow(dead_code)]
 #[path = "../../../src/wire.rs"]
-mod wire;
+mod shared_wire;
+mod wire {
+    pub use super::shared_wire::{ACK, SIZE, Sample};
+    pub const PORT: u16 = super::shared_wire::NATIVE_PORT;
+}
 
 use core::{
     ffi::CStr,
@@ -60,6 +64,14 @@ unsafe extern "system" {
         flags: u32,
         id: *mut u32,
     ) -> Handle;
+    fn PeekNamedPipe(
+        pipe: Handle,
+        buffer: usize,
+        len: u32,
+        read: usize,
+        available: *mut u32,
+        remaining: usize,
+    ) -> i32;
     fn GetTickCount64() -> u64;
     fn Sleep(ms: u32);
     fn ExitProcess(code: u32) -> !;
@@ -101,6 +113,11 @@ impl Pipe {
                 && n as usize == data.len()
         }
     }
+    fn pending_bytes(&self) -> Option<u32> {
+        let mut available = 0;
+        (unsafe { PeekNamedPipe(self.0, 0, 0, 0, &mut available, 0) } != 0).then_some(available)
+    }
+
     fn read<'a>(&self, data: &'a mut [u8]) -> Option<&'a [u8]> {
         let mut n = 0;
         if unsafe { ReadFile(self.0, data.as_mut_ptr(), data.len() as u32, &mut n, 0) } == 0
@@ -192,20 +209,35 @@ fn callback(reg: &[u8]) -> Option<(u32, Pipe)> {
 const COMMAND_CHANNEL: u32 = 0x2711;
 const POSE_CHANNEL: u32 = 0x2712;
 static NEXT_CALLBACK_ID: AtomicU32 = AtomicU32::new(0x10);
-static POSE_CALLBACKS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+const INITIALIZED: u64 = 1 << 32;
+const STREAMING: u64 = 1 << 33;
+static POSE_CALLBACKS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 
-struct PoseRegistration(&'static AtomicU32);
+struct PoseRegistration(&'static AtomicU64);
 impl PoseRegistration {
     fn open(id: u32) -> Option<Self> {
         POSE_CALLBACKS
             .iter()
             .find(|slot| {
-                slot.compare_exchange(0, id, Ordering::AcqRel, Ordering::Relaxed)
+                slot.compare_exchange(0, u64::from(id), Ordering::AcqRel, Ordering::Relaxed)
                     .is_ok()
             })
             .map(Self)
     }
 }
+fn set_pose_state(id: u32, state: u64) {
+    for slot in &POSE_CALLBACKS {
+        if slot
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current as u32 == id).then_some(u64::from(id) | state)
+            })
+            .is_ok()
+        {
+            break;
+        }
+    }
+}
+
 impl Drop for PoseRegistration {
     fn drop(&mut self) {
         self.0.store(0, Ordering::Release);
@@ -238,12 +270,17 @@ extern "system" fn receive(_: usize) -> u32 {
 extern "system" fn session(handle: usize) -> u32 {
     let service = Pipe(handle);
     let mut buf = [0; 3072];
-    let Some((channel, client)) = service.read(&mut buf).and_then(callback) else {
+    let Some(registration) = service.read(&mut buf) else {
+        event(b"service registration read failed\n");
         return 1;
     };
-    let Ok(id) = NEXT_CALLBACK_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-        id.checked_add(1)
-    }) else {
+    let Some((channel, client)) = callback(registration) else {
+        event(b"service callback rejected or unavailable\n");
+        return 1;
+    };
+    let Ok(id) =
+        NEXT_CALLBACK_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    else {
         return 2;
     };
     let pose_registration = if channel == POSE_CHANNEL {
@@ -256,13 +293,38 @@ extern "system" fn session(handle: usize) -> u32 {
     };
     // Publish the pose ID before acknowledging it. Initialize can arrive immediately.
     if !client.write(&id.to_le_bytes()) {
+        event(b"service callback acknowledgement failed\n");
         return 2;
     }
-    if let Some(_registration) = pose_registration {
+    if channel == COMMAND_CHANNEL {
+        event(b"command channel\n");
+    } else if channel != POSE_CHANNEL {
+        event(b"other service channel\n");
+    }
+    if let Some(registration) = pose_registration {
         event(b"pose channel\n");
+        // Stock TGI sends Initialize after both registration acknowledgements.
+        // An early pose event can interrupt that exchange.
+        let deadline = unsafe { GetTickCount64() } + 5_000;
+        while registration.0.load(Ordering::Acquire) & INITIALIZED == 0 {
+            if unsafe { GetTickCount64() } >= deadline {
+                event(b"pose channel expired before initialize\n");
+                return 3;
+            }
+            unsafe { Sleep(4) };
+        }
         CLIENTS.fetch_add(1, Ordering::AcqRel);
         let mut seq = 1u32;
+        let mut reported_motion = false;
         loop {
+            if registration.0.load(Ordering::Acquire) & STREAMING == 0 {
+                reported_motion = false;
+                if service.pending_bytes().is_none() {
+                    break;
+                }
+                unsafe { Sleep(16) };
+                continue;
+            }
             let bits = ANGLES.load(Ordering::Acquire);
             let yaw = f32::from_bits((bits >> 32) as u32);
             let pitch = f32::from_bits(bits as u32);
@@ -277,6 +339,10 @@ extern "system" fn session(handle: usize) -> u32 {
             if !client.write(frame) {
                 break;
             }
+            if !reported_motion && (yaw != 0. || pitch != 0.) {
+                event(b"moving pose written to callback\n");
+                reported_motion = true;
+            }
             seq = seq.wrapping_add(1);
             unsafe { Sleep(16) }
         }
@@ -285,6 +351,7 @@ extern "system" fn session(handle: usize) -> u32 {
     }
     let screen = unsafe { [GetSystemMetrics(0) as u32, GetSystemMetrics(1) as u32] };
     let mut out = [0; 512];
+    let mut initialized_pose = None;
     while let Some(mut bytes) = service.read(&mut buf) {
         while !bytes.is_empty() {
             let Some((len, seq, kind)) = sesp::decode(bytes) else {
@@ -303,16 +370,39 @@ extern "system" fn session(handle: usize) -> u32 {
                 6 => b"head stop\n",
                 _ => &other,
             });
-            if kind == 2 && !sesp::initialize_channel(&bytes[..len]).is_some_and(|id| {
-                id != 0 && POSE_CALLBACKS.iter().any(|slot| slot.load(Ordering::Acquire) == id)
-            }) {
-                event(b"initialize pose callback unavailable\n");
-                return 3;
+            let mut pose_id = None;
+            if kind == 2 {
+                pose_id = sesp::initialize_channel(&bytes[..len]).filter(|&id| {
+                    id != 0
+                        && POSE_CALLBACKS
+                            .iter()
+                            .any(|slot| slot.load(Ordering::Acquire) as u32 == id)
+                });
+                if pose_id.is_none() {
+                    event(b"initialize pose callback unavailable\n");
+                    return 3;
+                }
+            }
+            if kind == 6 {
+                if let Some(id) = initialized_pose {
+                    set_pose_state(id, INITIALIZED);
+                }
             }
             match sesp::reply(&mut out, seq, kind, screen) {
-                Some(reply) if !client.write(reply) => return 4,
+                Some(reply) => {
+                    if !client.write(reply) {
+                        return 4;
+                    }
+                    if let Some(id) = pose_id {
+                        set_pose_state(id, INITIALIZED);
+                        initialized_pose = Some(id);
+                    } else if kind == 4 {
+                        if let Some(id) = initialized_pose {
+                            set_pose_state(id, INITIALIZED | STREAMING);
+                        }
+                    }
+                }
                 None => event(b"unsupported command\n"),
-                _ => {}
             }
             bytes = &bytes[len..];
         }
@@ -371,12 +461,22 @@ fn check() -> Option<u32> {
     for marker in [MARKER, DEVICE] {
         drop(Pipe::open(marker, 0x40000000)?)
     }
-    let (command, command_reply, command_id) =
-        check_register(COMMAND_CHANNEL, c"\\\\.\\pipe\\client_streamengineservices_headway_command")?;
-    let (_pose, pose_reply, pose_id) =
-        check_register(POSE_CHANNEL, c"\\\\.\\pipe\\client_streamengineservices_headway_pose")?;
+    let (command, command_reply, command_id) = check_register(
+        COMMAND_CHANNEL,
+        c"\\\\.\\pipe\\client_streamengineservices_headway_command",
+    )?;
+    let (_pose, pose_reply, pose_id) = check_register(
+        POSE_CHANNEL,
+        c"\\\\.\\pipe\\client_streamengineservices_headway_pose",
+    )?;
     if command_id == 0 || pose_id == 0 || command_id == pose_id {
         return Some(5);
+    }
+    // Give the pose worker time to run, then verify registration returned
+    // only its acknowledgement. No pose may precede Initialize.
+    unsafe { Sleep(50) };
+    if pose_reply.pending_bytes() != Some(0) {
+        return Some(11);
     }
     let mut out = [0; 512];
     if !command.write(sesp::initialize_request(&mut out, 123, pose_id)) {
@@ -386,7 +486,11 @@ fn check() -> Option<u32> {
     if (seq, kind) != (123, 3) {
         return Some(8);
     }
-    for kind in [9, 11, 4, 6] {
+    unsafe { Sleep(50) };
+    if pose_reply.pending_bytes() != Some(0) {
+        return Some(12);
+    }
+    for kind in [9, 11, 4] {
         let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
         out[28] = kind;
         if !command.write(&out[..len]) {
@@ -407,11 +511,23 @@ fn check() -> Option<u32> {
         }
         let pitch = f32::from_le_bytes(frame.get(56..60)?.try_into().ok()?);
         let yaw = f32::from_le_bytes(frame.get(60..64)?.try_into().ok()?);
-        if (yaw - 30f32.to_radians()).abs() < 1e-5
-            && (pitch + 15f32.to_radians()).abs() < 1e-5
-        {
+        if (yaw - 30f32.to_radians()).abs() < 1e-5 && (pitch + 15f32.to_radians()).abs() < 1e-5 {
             moved = true;
         } else if moved && yaw == 0. && pitch == 0. {
+            let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
+            out[28] = 6;
+            if !command.write(&out[..len]) || sesp::decode(command_reply.read(&mut buf)?)?.2 != 7 {
+                return Some(13);
+            }
+            // Let any in-flight write complete, drain it, then check for silence.
+            unsafe { Sleep(50) };
+            while pose_reply.pending_bytes()? != 0 {
+                pose_reply.read(&mut buf)?;
+            }
+            unsafe { Sleep(50) };
+            if pose_reply.pending_bytes() != Some(0) {
+                return Some(14);
+            }
             let report = unsafe {
                 CreateFileA(
                     c"C:/headway-provider.ok".as_ptr().cast(),

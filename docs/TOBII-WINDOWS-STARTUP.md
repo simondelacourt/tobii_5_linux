@@ -14,7 +14,7 @@ The client writes registration to `\\.\pipe\streamengineservices` and reads the 
 
 The initialize request’s two body values were `[8, 17]` and `[8, 21]`. In each run the second value was exactly the value returned for the `0x2712` registration. The captured type 3 reply had only body slots 8, 9 and 13 present, using zero-based indexes. There was no SESP display-info request during either captured startup window.
 
-**Comparison with Headway.** The old helper returned `1` for both registrations. Headway now allocates a distinct ID for each callback, checks that the initialize request names an active pose callback, and emits the observed type 3 capability fields. The new synthetic test registers both callbacks before initialize and echoes the assigned pose ID. The byte-level test compares the request and response against the captured SESP frames.
+**Comparison with Headway.** The old helper returned `1` for both registrations. Headway now allocates a distinct ID for each callback, checks that the initialize request names an active pose callback, and preserves the observed type 3 capability fields in a reference fixture. The Proton helper uses the earlier capability layout that let the stock DLL start head poses in the [standalone trial](TOBII-PROBE.md#proton-11-standalone-results). The new synthetic test registers both callbacks before initialize and echoes the assigned pose ID. The byte-level test compares the request and response against the captured SESP frames.
 
 ## Device-specific PRP
 

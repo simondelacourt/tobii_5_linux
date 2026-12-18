@@ -61,7 +61,7 @@ contributors at revision `4f3c94f09dc82d900e105f39e1fde34ad0fc3c17`.
 The [Apache 2.0 licence](camera/LICENSE-ttp) in this tree matches the upstream
 licence byte for byte.
 
-- [TCP middleware](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/app/tobii-middleware-spy.py) informed `examples/tobii_provider.rs`. We generate metadata, dimensions, and availability events from typed fields. No raw captures, gaze stream, packet logs or hardware serials are bundled.
+- [TCP middleware](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/app/tobii-middleware-spy.py) informed `src/tobii.rs`. We generate metadata, dimensions, and availability events from typed fields. No raw captures, gaze stream, packet logs or hardware serials are bundled.
 - [Wine provider](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-middleware-pipe-spy.c) informed `bridge/src/sesp.rs` and `bridge/src/bin/headway-provider.rs`. We use bounded buffers, correct overlapping table and display fields, replace upstream identifiers with a synthetic ID, omit pipe scanning and use Headway’s loopback poses with neutral timeout.
 - [Wine bridge lifecycle](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/scripts/runtime/wine_bridges.py) informed the use of the matching Wine runner and prefix. The experimental helper serves one prefix. No automatic process scanning is included.
 

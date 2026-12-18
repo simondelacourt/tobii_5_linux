@@ -2,13 +2,16 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winver.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <vector>
 
+#ifdef _MSC_VER
 #pragma comment(lib, "User32.lib")
 #pragma comment(lib, "Version.lib")
+#endif
 
 // ABI verified against the shipped 7.3.0.14 DLL and the ETS2 1.62.4.2 caller.
 using GetApi = void* (*)(const char*, unsigned, unsigned, void*, void*, unsigned, bool);
@@ -81,8 +84,10 @@ static void print_monitor(HWND window) {
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc != 3 || (std::wcscmp(argv[2], L"window") && std::wcscmp(argv[2], L"tcp"))) {
-        std::fprintf(stderr, "Usage: tobii-probe.exe <absolute path to stock Tobii DLL> window|tcp\n");
+    const bool verify_replay = argc == 4 && std::wcscmp(argv[3], L"--verify-replay") == 0;
+    if ((argc != 3 && !verify_replay)
+        || (std::wcscmp(argv[2], L"window") && std::wcscmp(argv[2], L"tcp"))) {
+        std::fprintf(stderr, "Usage: tobii-probe.exe <absolute path to stock Tobii DLL> window|tcp [--verify-replay]\n");
         return 2;
     }
     if (!supported_version(argv[1])) {
@@ -104,6 +109,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto enabled = reinterpret_cast<BoolCall>(GetProcAddress(module, "IsDeviceEnabled"));
     const auto connected = reinterpret_cast<BoolCall>(GetProcAddress(module, "IsConnected"));
     const auto latest_pose = reinterpret_cast<GetLatestHeadPose>(GetProcAddress(module, "GetLatestHeadPose"));
+    const auto present = reinterpret_cast<BoolCall>(GetProcAddress(module, "IsPresent"));
+    const auto view_paused = reinterpret_cast<BoolCall>(GetProcAddress(module, "GetExtendedViewPaused"));
     if (!api || !update || !shutdown || !track_window || !track_tracker
         || !initialized || !enabled || !connected || !latest_pose) {
         std::fprintf(stderr, "One or more expected 7.3.0.14 exports are missing.\n");
@@ -134,7 +141,12 @@ int wmain(int argc, wchar_t** argv) {
     bool ever_connected = false;
     bool first_pose = true;
     unsigned pose_count = 0;
+    unsigned present_count = 0;
+    unsigned view_paused_count = 0;
+    unsigned connected_ticks = 0;
     unsigned motion_count = 0;
+    unsigned replay_directions = 0;
+    bool centered_after_turns = false;
     HeadPose previous{};
     bool quit = false;
     while (!quit && GetTickCount64() - start < 20000) {
@@ -158,9 +170,30 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (status & 1u) {
             ever_connected = true;
+            ++connected_ticks;
+            if (present && present()) ++present_count;
+            if (view_paused && view_paused()) ++view_paused_count;
             HeadPose pose{};
             if (latest_pose(&pose)) {
                 ++pose_count;
+                if (verify_replay) {
+                    constexpr float yaw = 0.34906585f;
+                    constexpr float pitch = 0.17453293f;
+                    constexpr float tolerance = 0.015f;
+                    const float y = pose.positionAndRotation[0];
+                    const float p = pose.positionAndRotation[1];
+                    if (std::abs(p) < tolerance) {
+                        if (std::abs(y - yaw) < tolerance) replay_directions |= 1;
+                        if (std::abs(y + yaw) < tolerance) replay_directions |= 2;
+                    }
+                    if (std::abs(y) < tolerance) {
+                        if (std::abs(p - pitch) < tolerance) replay_directions |= 4;
+                        if (std::abs(p + pitch) < tolerance) replay_directions |= 8;
+                        if (std::abs(p) < tolerance && replay_directions == 15) {
+                            centered_after_turns = true;
+                        }
+                    }
+                }
                 if (!first_pose && std::memcmp(pose.positionAndRotation, previous.positionAndRotation,
                     sizeof(pose.positionAndRotation)) != 0) ++motion_count;
                 first_pose = false;
@@ -174,5 +207,19 @@ int wmain(int argc, wchar_t** argv) {
     FreeLibrary(module);
     std::printf("summary connected_ever=%u connected_last=%u pose_reads=%u pose_changes=%u\n",
         ever_connected ? 1u : 0u, (last == 8 ? 0u : last & 1u), pose_count, motion_count);
+    if (present || view_paused) {
+        std::printf("signals connected_ticks=%u presence_supported=%u present_ticks=%u "
+            "view_pause_supported=%u view_paused_ticks=%u\n",
+            connected_ticks, present ? 1u : 0u, present_count,
+            view_paused ? 1u : 0u, view_paused_count);
+    }
+    if (verify_replay) {
+        const bool passed = ever_connected && (last & 1u) && centered_after_turns;
+        std::printf("replay axes=%u of 4 centered=%u result=%s\n",
+            ((replay_directions >> 0) & 1u) + ((replay_directions >> 1) & 1u)
+            + ((replay_directions >> 2) & 1u) + ((replay_directions >> 3) & 1u),
+            centered_after_turns ? 1u : 0u, passed ? "PASS" : "FAIL");
+        return passed ? 0 : 1;
+    }
     return ever_connected ? 0 : 1;
 }

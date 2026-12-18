@@ -150,7 +150,7 @@ fn isolated_tobii_provider() {
         .arg(exe)
         .spawn()
         .unwrap();
-    let mut sender = Sender::open().unwrap();
+    let mut sender = Sender::open_on(head_motion::wire::NATIVE_PORT).unwrap();
     while child.try_wait().unwrap().is_none() && !sender.connected() {
         sender
             .send(Pose {

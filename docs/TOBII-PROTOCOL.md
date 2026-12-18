@@ -1,6 +1,6 @@
 # Tobii runtime protocol used by the Headway provider
 
-This is a partial interoperability reference for the bundled Win64 Tobii Game Integration DLL `7.3.0.14` in ETS2 and ATS. It describes the messages implemented by Headway and its upstream reference. The full vendor wire schema is unpublished in the public TGI API documentation, and ETS2 device detection with Headway under Proton remains unverified. [Tobii TGI documentation](https://developer.tobii.com/pc-gaming/develop/tobii-game-integration/) · [Headway trials](TOBII.md#ets2-trials)
+This is a partial interoperability reference for the bundled Win64 Tobii Game Integration DLL `7.3.0.14` in ETS2 and ATS. It describes the messages implemented by Headway and its upstream reference. The full vendor wire schema is unpublished in the public TGI API documentation, and ETS2 has accepted synthetic cab movement through this path under Proton 11. [Tobii TGI documentation](https://developer.tobii.com/pc-gaming/develop/tobii-game-integration/) · [Headway trials](TOBII.md#ets2-trials)
 
 ## Interfaces
 
@@ -8,7 +8,7 @@ The Windows game loads `tobii_gameintegration_x64.dll` and resolves `GetApi`. Th
 
 ## TTP over TCP
 
-Headway listens on `127.0.0.1:4455`. Each message starts with a 24-byte header of six big-endian unsigned 32-bit words. Read exactly 24 bytes, then read the payload length declared by the sixth word. The Headway receiver caps the total message size at 1 MiB. [TCP implementation](../examples/tobii_provider.rs)
+Headway listens on `127.0.0.1:4455`. Each message starts with a 24-byte header of six big-endian unsigned 32-bit words. Read exactly 24 bytes, then read the payload length declared by the sixth word. The Headway receiver caps the total message size at 1 MiB. [TCP implementation](../src/tobii.rs)
 
 | Byte offset | Word |
 | --- | --- |
@@ -19,7 +19,7 @@ Headway listens on `127.0.0.1:4455`. Each message starts with a 24-byte header o
 | 16 | Status. Headway emits `0` for success |
 | 20 | Number of payload bytes, excluding the header |
 
-Many implemented payloads begin with two zero bytes and then use tagged fields consisting of a one-byte tag, a big-endian 32-bit field length, and the field bytes. For example, Headway’s hello response to sequence `1` encodes a single tag `2` with the four-byte value `0x00010008`. [Response encoding](../examples/tobii_provider.rs)
+Many implemented payloads begin with two zero bytes and then use tagged fields consisting of a one-byte tag, a big-endian 32-bit field length, and the field bytes. For example, Headway’s hello response to sequence `1` encodes a single tag `2` with the four-byte value `0x00010008`. [Response encoding](../src/tobii.rs)
 
 ```text
 Header:  00000052 00000001 00000001 000003e8 00000000 0000000b
@@ -63,7 +63,7 @@ The sequence in a command reply matches its request. The pipe reader can encount
 | 6 | 7 | Stop head pose |
 | — | 8 | Pose sample on the pose callback pipe |
 
-The type 8 body contains 12 fields in order. There are two 32-bit timestamp words, high then low, followed by three position floats in millimetres and three rotation floats in radians. Headway maps rotation X/Y/Z to pitch/yaw/roll and follows those with four 32-bit validity fields, one for position and one for each rotation axis. Its prototype uses `GetTickCount64() * 1000` for the timestamp, a nominal depth of 600 mm, and yaw and pitch from the Linux sender. Headway’s separate `HM01` UDP transport brings those angles to the helper. The stock DLL receives the SESP event. [Upstream pipe reference](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-middleware-pipe-spy.c) · [Headway UDP format](../bridge/README.md#wire-format-and-limitations)
+The type 8 body contains 12 fields in order. There are two 32-bit timestamp words, high then low, followed by three position floats in millimetres and three rotation floats in radians. Headway maps rotation X/Y/Z to pitch/yaw/roll and follows those with four 32-bit validity fields, one for position and one for each rotation axis. Its prototype uses `GetTickCount64() * 1000` for the timestamp, a nominal depth of 600 mm, and yaw and pitch from the Linux sender. Headway’s `HM01` UDP transport brings those angles to the helper on localhost port 45872. The stock DLL receives the SESP event. [Upstream pipe reference](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-middleware-pipe-spy.c) · [Headway UDP format](../bridge/README.md#wire-format-and-limitations)
 
 ## What is confirmed in each environment
 

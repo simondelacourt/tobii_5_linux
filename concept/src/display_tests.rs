@@ -360,6 +360,79 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     send(40., -10.);
     settle();
     assert_eq!(latest(), None);
+    if std::env::var_os("CHECK_NATIVE_OUTPUT").is_some() {
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+        };
+        let native = toggle("Native Tobii (experimental)");
+        let trackir = toggle("TrackIR");
+        assert!(trackir.is_active());
+        native.set_active(true);
+        assert!(native.is_active() && !trackir.is_active());
+        assert!(game_output::Mode::load() == Mode::NativeTobii);
+        let native_rx =
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, head_motion::wire::NATIVE_PORT)).unwrap();
+        native_rx.set_nonblocking(true).unwrap();
+        let latest_native = || {
+            let mut last = None;
+            let mut data = [0; head_motion::wire::SIZE];
+            while let Ok((n, _)) = native_rx.recv_from(&mut data) {
+                let stamp = u64::from_le_bytes(data[4..12].try_into().unwrap());
+                last = Sample::decode(&data[..n], stamp);
+            }
+            last.unwrap()
+        };
+        send(40., -20.);
+        press(win, "Start output");
+        send(40., -20.);
+        settle();
+        let checked = latest_native();
+        assert!((checked.yaw - yaw).abs() < 0.001);
+        assert!((checked.pitch + pitch).abs() < 0.001);
+        pitch_toggle.set_active(false);
+        send(40., -20.);
+        settle();
+        let unchecked = latest_native();
+        assert_eq!(unchecked.yaw, checked.yaw);
+        assert_eq!(unchecked.pitch, -checked.pitch);
+        pitch_toggle.set_active(true);
+        assert_eq!(latest(), None);
+        let mut discovery = TcpStream::connect((Ipv4Addr::LOCALHOST, 4455)).unwrap();
+        discovery
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for word in [0x51u32, 1, 1, 0x03e8, 0, 0] {
+            discovery.write_all(&word.to_be_bytes()).unwrap();
+        }
+        let mut header = [0; 24];
+        discovery.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..4], &0x52u32.to_be_bytes());
+        trackir.set_active(true);
+        assert!(game_output::Mode::load() == Mode::TrackIr);
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, 4455)).is_err());
+        latest();
+        send(40., -10.);
+        settle();
+        assert_eq!(latest(), None);
+    }
+    let log = debug_log::read().unwrap();
+    assert!(log.contains("session_started"));
+    assert!(log.contains("output_started mode=trackir"));
+    assert!(log.contains("game_ack mode=trackir state=received"));
+    assert!(log.contains("game_ack mode=trackir state=expired"));
+    assert!(log.contains("output_stopped mode=trackir reason=stop-button"));
+    if std::env::var_os("CHECK_NATIVE_OUTPUT").is_some() {
+        assert!(log.contains("mode_changed source=radio from=trackir to=native-tobii"));
+        assert!(
+            log.contains(
+                "mode_changed source=radio from=native-tobii to=trackir output_active=true"
+            )
+        );
+        assert!(log.contains("output_stopped mode=native-tobii reason=mode-change"));
+        assert!(log.contains("tobii_discovery event=ClientAccepted"));
+        assert!(log.contains("tobii_discovery event=ClientClosedOnStop"));
+    }
     press(win, "Stop tracker");
     assert!(children(win.as_ref()).iter().any(|w| {
         w.downcast_ref::<gtk::Button>()

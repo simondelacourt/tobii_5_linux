@@ -14,7 +14,7 @@ archive="onnxruntime-linux-x64-$version.tgz"
 cargo build --locked --release --manifest-path concept/Cargo.toml
 # Build the game-side receiver from Rust source with the bundled linker.
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
-RUSTC_BOOTSTRAP=1 cargo build --locked --manifest-path bridge/Cargo.toml --release --lib \
+RUSTC_BOOTSTRAP=1 cargo build --locked --manifest-path bridge/Cargo.toml --release --lib --bin headway-provider \
     --target x86_64-pc-windows-msvc -Zbuild-std=core -Zbuild-std-features=compiler-builtins-mem
 curl --fail --location --retry 3 --silent --show-error \
     "https://github.com/microsoft/onnxruntime/releases/download/v$version/$archive" -o "$work/$archive"
@@ -26,6 +26,7 @@ install -Dm755 "${CARGO_TARGET_DIR:-concept/target}/release/headway" "$files/bin
 install -m755 "$ort/lib/libonnxruntime.so.$version" "$files/lib/libonnxruntime.so.1"
 install -m755 "$ort/lib/libonnxruntime_providers_shared.so" "$files/lib/"
 install -Dm644 "${CARGO_TARGET_DIR:-bridge/target}/x86_64-pc-windows-msvc/release/NPClient64.dll" "$files/lib/headway/NPClient64.dll"
+install -Dm644 "${CARGO_TARGET_DIR:-bridge/target}/x86_64-pc-windows-msvc/release/headway-provider.exe" "$files/lib/headway/headway-provider.exe"
 licenses="$files/share/licenses/$id"
 install -m644 bridge/LinuxTrack-LICENSE.md bridge/README-CREDIT.txt LICENSE ATTRIBUTION.md camera/LICENSE-ttp camera/models/LICENSE-mediapipe "$licenses/"
 install -m644 camera/models/LICENSE "$licenses/LICENSE-yunet"

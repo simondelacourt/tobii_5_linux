@@ -1,3 +1,5 @@
+use crate::debug_log;
+use crate::game_output::Mode;
 use crate::live::Live;
 use head_motion::{MAX_PITCH, MAX_YAW, Pose, screen_response, sender::Sender};
 use std::{io, time::Instant};
@@ -6,6 +8,8 @@ use std::{io, time::Instant};
 pub struct Motion {
     pub live: Option<Live>,
     pub sender: Option<Sender>,
+    pub mode: Mode,
+    discovery: Option<head_motion::tobii::Discovery>,
     pub error: Option<String>,
     pub last: Pose,
     pub was_connected: bool,
@@ -19,11 +23,43 @@ impl Motion {
         self.response = Response::default();
     }
 
-    pub fn stop(&mut self) {
+    pub fn start_output(&mut self, display: Option<[u32; 2]>) -> io::Result<()> {
+        debug_log::record(format_args!(
+            "output_start_requested mode={} display={display:?}",
+            self.mode.log_name()
+        ));
+        let sender = match self.mode {
+            Mode::TrackIr => Sender::open()?,
+            Mode::NativeTobii => {
+                let size = display.ok_or_else(|| io::Error::other("Game display unavailable."))?;
+                let sender = Sender::open_on(head_motion::wire::NATIVE_PORT)?;
+                self.discovery = Some(
+                    head_motion::tobii::Discovery::open_logged(size, |event| {
+                        debug_log::record(format_args!("tobii_discovery event={event:?}"));
+                    })
+                    .map_err(|e| {
+                        io::Error::other(format!("Could not start Native Tobii discovery. {e}"))
+                    })?,
+                );
+                sender
+            }
+        };
+        self.sender = Some(sender);
+        debug_log::record(format_args!("output_started mode={}", self.mode.log_name()));
+        Ok(())
+    }
+
+    pub fn stop(&mut self, reason: &str) {
         self.reset_response();
         if let Some(sender) = self.sender.take() {
+            debug_log::record(format_args!(
+                "output_stopped mode={} reason={reason} acknowledged={}",
+                self.mode.log_name(),
+                self.game_connected
+            ));
             let _ = sender.send(Pose::default());
         }
+        self.discovery = None;
         self.transmitting = false;
         self.game_connected = false;
         self.was_connected = false;
@@ -35,6 +71,14 @@ impl Motion {
         invert: [bool; 2],
         paused: bool,
     ) -> io::Result<String> {
+        if self
+            .discovery
+            .as_ref()
+            .is_some_and(|service| !service.running())
+        {
+            self.stop("discovery-worker-exited");
+            self.error = Some("Native Tobii discovery stopped. Start output to retry.".into());
+        }
         let profile = [sx, sy, zone];
         let shape = |v| softened(v, zone / 100., curve / 100.);
         let (pose, available, mut state) = match &mut self.live {
@@ -63,22 +107,39 @@ impl Motion {
             self.response.update(pose, smoothing, Instant::now())
         };
         if let Some(sender) = &mut self.sender {
-            self.game_connected = sender.connected();
+            let connected = sender.connected();
+            if connected != self.game_connected {
+                debug_log::record(format_args!(
+                    "game_ack mode={} state={} paused={paused} input_available={available}",
+                    self.mode.log_name(),
+                    if connected { "received" } else { "expired" }
+                ));
+                self.game_connected = connected;
+            }
             self.was_connected |= self.game_connected;
             if !paused && available {
+                // The native Tobii camera interprets pitch in the opposite
+                // direction from TrackIR. Apply the profile on top of that.
+                let invert_pitch = invert[1] ^ (self.mode == Mode::NativeTobii);
                 sender.send(Pose {
                     yaw: if invert[0] {
                         -self.last.yaw
                     } else {
                         self.last.yaw
                     },
-                    pitch: if invert[1] {
+                    pitch: if invert_pitch {
                         -self.last.pitch
                     } else {
                         self.last.pitch
                     },
                 })?;
-                self.transmitting = true;
+                if !self.transmitting {
+                    debug_log::record(format_args!(
+                        "pose_sending mode={} state=active",
+                        self.mode.log_name()
+                    ));
+                    self.transmitting = true;
+                }
                 state.push_str(if self.game_connected {
                     " · Game connected"
                 } else if self.was_connected {
@@ -89,6 +150,15 @@ impl Motion {
             } else if self.transmitting {
                 sender.send(Pose::default())?;
                 self.transmitting = false;
+                debug_log::record(format_args!(
+                    "pose_sending mode={} state=suspended reason={}",
+                    self.mode.log_name(),
+                    if paused {
+                        "paused"
+                    } else {
+                        "input-unavailable"
+                    }
+                ));
             }
         }
         if paused {
