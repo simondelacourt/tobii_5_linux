@@ -1,0 +1,12 @@
+[package]
+name = "head-camera"
+version = "0.1.0"
+license = "GPL-3.0-only"
+edition = "2024"
+publish = false
+
+[dependencies]
+rusb = "0.9.4"
+hmac = "0.12"
+md-5 = "0.10"
+ort = {version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"]}

@@ -6,6 +6,12 @@ Codex extracted the preview response into a Rust library and generated the synth
 
 Codex implemented the native Rust datagrams, experimental DLL, test client and Proton integration test. The test passed in a disposable prefix. Game acceptance and redistribution review remain open.
 
+Codex integrated GTK with the native sender and optional prototype input. Live packet reception was checked with hardware. Synthetic GTK output was tested in the isolated Proton client.
+
 Update this record as the project changes. Describe which code, tests, documentation, assets or packaging used generated material, its approximate extent and the review performed. Record upstream sources independently in [Credits](ATTRIBUTION.md).
 
 Before submitting to Flathub, check the [current policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy) and identify which generated material is included in the application or its packaging. The maintainer handles the manifest and submission independently.
+
+Codex adapted the published Linux TTP reader to Rust and implemented YuNet inference, smoothing, placement and calibration. Hardware checks measured cadence and aggregate detections. Synthetic observations exercised dropout and calibration. Real turn accuracy and in-game behavior remain unverified. See [credits](ATTRIBUTION.md).
+
+Codex implemented the offline MediaPipe conversion, native Rust 3D orientation fit and calibration rejection tests. Conversion parity was checked on synthetic tensors.

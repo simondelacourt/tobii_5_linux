@@ -1,6 +1,23 @@
 # Credits and source provenance
 
-The Linux joystick probe uses [evdev 0.13.2](https://crates.io/crates/evdev/0.13.2) under MIT or Apache-2.0 for Rust access to Linux uinput. It needs no separate native library. See Cargo.lock for transitive dependencies. The experimental Zig build lives in a separate checkout. The following credits describe the work behind our research. No third-party implementation, model or binary is bundled here.
+The Linux joystick probe uses [evdev 0.13.2](https://crates.io/crates/evdev/0.13.2) under MIT or Apache-2.0 for Rust access to Linux uinput. It needs no separate native library. See Cargo.lock for transitive dependencies. The experimental Zig build lives in a separate checkout. The following credits describe the work behind our research.
+
+## Native infrared input
+
+- On 2026-12-18 we adapted the USB session, subscriptions and image decoder from [njmill and the tobii-linux contributors](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-ttp-mux.c) to Rust in `camera/src/usb.rs`. This version reads images in memory and omits recording and display configuration. [Apache-2.0 licence](camera/LICENSE-ttp).
+- [YuNet 2023mar](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet), copyright 2020 Shiqi Yu, [MIT notice](camera/models/LICENSE). Included unchanged as `camera/models/yunet.onnx` from `face_detection_yunet_2023mar.onnx` on 2026-12-18. SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`.
+- Google and the MediaPipe contributors, [face landmark model](https://storage.googleapis.com/mediapipe-assets/face_landmark.tflite) and [canonical reference geometry at v0.10.21](https://github.com/google-ai-edge/mediapipe/blob/v0.10.21/mediapipe/modules/face_geometry/data/canonical_face_model.obj). [Apache-2.0](camera/models/LICENSE-mediapipe) and [upstream model licensing discussion](https://github.com/google-ai-edge/mediapipe-samples/issues/407). On 2026-12-18 we converted the model to ONNX with expanded float weights and channel-first layout. The selected symmetric vertices in `camera/src/mesh.rs` have their Y and Z signs reversed to match the image coordinates.
+- [rusb](https://github.com/a1ien/rusb) (MIT) interfaces with [libusb](https://github.com/libusb/libusb) (LGPL-2.1-or-later). [ort](https://github.com/pykeio/ort) (MIT or Apache-2.0) dynamically loads [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). See the Cargo lockfiles for Rust dependencies. The optional loopback input accepts the six-double format without launching external helpers.
+
+### Reproducing the converted landmark model
+
+Run [convert_model.py](camera/models/convert_model.py) in a temporary directory with the downloaded TFLite path as its argument. Only the offline conversion uses Python. Tested with Python 3.12, tflite 2.18.0, numpy 2.5.5, onnx 1.24.0, onnxruntime 1.32.0 and ai-edge-litert 2.5.0. The converter compares both outputs on three deterministic inputs.
+
+| File | SHA-256 |
+| --- | --- |
+| face_landmark.tflite | `1055cb9d4a9ca8b8c688902a3a5194311138ba256bcc94e336d8373a5f30c814` |
+| camera/models/face_landmark.onnx | `7497ec2071b6d2351681b214111648570e6fab9c80f769f76afe5ca0b0f42115` |
+| canonical_face_model.obj | `8bac80443397e113f41a8b565ea72c59390bc031d9defab289dba7bc0c54e618` |
 
 ## Foundations
 

@@ -1,0 +1,239 @@
+//! Three-dimensional face orientation from MediaPipe landmarks.
+//! Model and reference geometry provenance in ATTRIBUTION.md.
+use crate::{Detector, Face, Image};
+use ort::{session::Session, value::Tensor};
+use std::io::{self, Error};
+
+const SIDE: usize = 192;
+pub struct Tracker {
+    detector: Detector,
+    mesh: Session,
+    crop: Option<[f32; 3]>,
+}
+
+impl Tracker {
+    pub fn new() -> io::Result<Self> {
+        let detector = Detector::new()?;
+        let mesh = Session::builder()
+            .map_err(Error::other)?
+            .with_intra_threads(2)
+            .map_err(|e| Error::other(e.to_string()))?
+            .commit_from_memory(include_bytes!("../models/face_landmark.onnx"))
+            .map_err(Error::other)?;
+        Ok(Self {
+            detector,
+            mesh,
+            crop: None,
+        })
+    }
+
+    /// Camera-relative yaw and pitch in radians. A failed fit is a missed frame.
+    pub fn direction(&mut self, frame: &Image) -> io::Result<Option<[f64; 2]>> {
+        let Some(face) = self
+            .detector
+            .detect(frame)?
+            .filter(|f| f.confidence >= 0.65)
+        else {
+            self.crop = None;
+            return Ok(None);
+        };
+        let Some(mut region) = crop(&face) else {
+            return Ok(None);
+        };
+        if let Some(old) = self.crop {
+            let distance = (region[0] - old[0]).hypot(region[1] - old[1]);
+            if distance < old[2] * 0.15 && (region[2] - old[2]).abs() < old[2] * 0.3 {
+                for i in 0..3 {
+                    region[i] = old[i] * 0.7 + region[i] * 0.3;
+                }
+            }
+        }
+        let result = self.fit_region(frame, region)?;
+        self.crop = result.map(|_| region);
+        Ok(result)
+    }
+
+    fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<[f64; 2]>> {
+        let pixels = resample(frame, region);
+        let input = Tensor::from_array(([1, 3, SIDE, SIDE], pixels)).map_err(Error::other)?;
+        let results = self.mesh.run(ort::inputs![input]).map_err(Error::other)?;
+        let (_, score) = results[1]
+            .try_extract_tensor::<f32>()
+            .map_err(Error::other)?;
+        let (_, xyz) = results[0]
+            .try_extract_tensor::<f32>()
+            .map_err(Error::other)?;
+        // Presence is a logit. Require at least 90% confidence.
+        let result = if score[0] >= 2.2 {
+            orientation(xyz)
+        } else {
+            None
+        };
+        Ok(result)
+    }
+}
+
+fn crop(face: &Face) -> Option<[f32; 3]> {
+    let [a, b, _, l, r] = face.points;
+    let eye = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let mouth = [(l[0] + r[0]) * 0.5, (l[1] + r[1]) * 0.5];
+    let width = (a[0] - b[0]).hypot(a[1] - b[1]);
+    let height = (mouth[0] - eye[0]).hypot(mouth[1] - eye[1]);
+    let side = (width * 3.8).max(height * 3.5);
+    (width > 6. && height > 6. && side.is_finite()).then_some([
+        (eye[0] + mouth[0]) * 0.5,
+        (eye[1] + mouth[1]) * 0.5,
+        side,
+    ])
+}
+
+fn resample(frame: &Image, [x, y, side]: [f32; 3]) -> Vec<f32> {
+    let mut pixels = vec![0.; SIDE * SIDE * 3];
+    let coord = |i: usize, center: f32, limit: usize| {
+        let f =
+            (center + ((i as f32 + 0.5) / SIDE as f32 - 0.5) * side).clamp(0., (limit - 1) as f32);
+        (f as usize, (f as usize + 1).min(limit - 1), f.fract())
+    };
+    for j in 0..SIDE {
+        let (top, bottom, v) = coord(j, y, frame.height);
+        for i in 0..SIDE {
+            let (left, right, u) = coord(i, x, frame.width);
+            let row = |k| {
+                let p = &frame.pixels[k * frame.stride..];
+                p[left] as f32 * (1. - u) + p[right] as f32 * u
+            };
+            pixels[j * SIDE + i] = (row(top) * (1. - v) + row(bottom) * v) / 255.;
+        }
+    }
+    pixels.copy_within(0..SIDE * SIDE, SIDE * SIDE);
+    pixels.copy_within(0..SIDE * SIDE, 2 * SIDE * SIDE);
+    pixels
+}
+
+// Symmetric face points excluding eyelids, lips and movable jaw.
+// Reference coordinates converted to x right, y down, z away from camera.
+const REFERENCE: &[(usize, [f64; 3])] = &[
+    (10, [0.0, -8.261778, -4.481535]),
+    (151, [0.0, -6.54539, -5.027311]),
+    (9, [0.0, -4.885979, -5.385258]),
+    (168, [0.0, -3.271027, -5.236015]),
+    (6, [0.0, -2.473255, -5.788627]),
+    (197, [0.0, -1.728369, -6.31675]),
+    (4, [0.0, 0.46317, -7.58658]),
+    (1, [0.0, 1.126865, -7.475604]),
+    (33, [-4.445859, -2.663991, -3.173422]),
+    (263, [4.445859, -2.663991, -3.173422]),
+    (133, [-1.856432, -2.585245, -3.757904]),
+    (362, [1.856432, -2.585245, -3.757904]),
+    (127, [-7.743095, -2.364999, 2.005167]),
+    (356, [7.743095, -2.364999, 2.005167]),
+    (234, [-7.664182, -0.673132, 2.435867]),
+    (454, [7.664182, -0.673132, 2.435867]),
+    (93, [-7.542244, 1.049282, 2.431321]),
+    (323, [7.542244, 1.049282, 2.431321]),
+    (50, [-4.765501, 0.701554, -3.534632]),
+    (280, [4.765501, 0.701554, -3.534632]),
+    (116, [-6.46517, -0.937119, -1.689873]),
+    (345, [6.46517, -0.937119, -1.689873]),
+    (117, [-5.258659, -0.945811, -2.974312]),
+    (346, [5.258659, -0.945811, -2.974312]),
+    (118, [-4.432338, -0.722096, -3.522615]),
+    (347, [4.432338, -0.722096, -3.522615]),
+    (123, [-6.338145, 0.529279, -1.881175]),
+    (352, [6.338145, 0.529279, -1.881175]),
+    (147, [-6.234883, 1.94443, -1.663542]),
+    (376, [6.234883, 1.94443, -1.663542]),
+    (205, [-3.832928, 1.537326, -4.137731]),
+    (425, [3.832928, 1.537326, -4.137731]),
+    (101, [-3.327324, -0.104863, -4.11386]),
+    (330, [3.327324, -0.104863, -4.11386]),
+    (36, [-2.844939, 0.720868, -4.43313]),
+    (266, [2.844939, 0.720868, -4.43313]),
+    (209, [-1.542374, 0.136843, -5.201008]),
+    (429, [1.542374, 0.136843, -5.201008]),
+    (45, [-0.496396, 0.475659, -7.440358]),
+    (275, [0.496396, 0.475659, -7.440358]),
+    (103, [-5.133204, -7.485602, -2.660442]),
+    (332, [5.133204, -7.485602, -2.660442]),
+    (54, [-6.279331, -6.615427, -1.42585]),
+    (284, [6.279331, -6.615427, -1.42585]),
+    (67, [-3.523964, -8.005976, -3.729163]),
+    (297, [3.523964, -8.005976, -3.729163]),
+    (109, [-1.891399, -8.236377, -4.274997]),
+    (338, [1.891399, -8.236377, -4.274997]),
+    (21, [-7.08796, -5.434801, -0.09962]),
+    (251, [7.08796, -5.434801, -0.09962]),
+];
+
+fn orientation(xyz: &[f32]) -> Option<[f64; 2]> {
+    if xyz.len() != 468 * 3 {
+        return None;
+    }
+    // Least squares on the symmetric template. X is orthogonal to Y and Z.
+    // Remove correlation with depth before estimating the vertical axis.
+    let mut mean = [0.; 3];
+    for (_, p) in REFERENCE {
+        for i in 0..3 {
+            mean[i] += p[i] / REFERENCE.len() as f64;
+        }
+    }
+    let mut cov = [[0.; 3]; 3];
+    let (mut yz, mut zz) = (0., 0.);
+    for &(k, p) in REFERENCE {
+        yz += (p[1] - mean[1]) * (p[2] - mean[2]);
+        zz += (p[2] - mean[2]).powi(2);
+        for i in 0..3 {
+            for j in 0..3 {
+                cov[i][j] += (p[i] - mean[i]) * xyz[k * 3 + j] as f64;
+            }
+        }
+    }
+    let [right, mut down, depth] = cov;
+    for i in 0..3 {
+        down[i] -= depth[i] * yz / zz;
+    }
+    let [a, b, c] = right;
+    let [d, e, f] = down;
+    let (x, y, z) = (b * f - c * e, c * d - a * f, a * e - b * d);
+    let yaw = x.atan2(z);
+    let pitch = y.atan2(x.hypot(z));
+    (z > 0. && yaw.abs() < 1.35 && pitch.abs() < 1.35).then_some([yaw, pitch])
+}
+
+#[test]
+fn separates_turns_and_nods_at_different_scales() {
+    for (yaw, pitch, scale) in [(0.4_f64, 0.0_f64, 3.), (0., -0.3, 7.), (-0.2, 0.25, 5.)] {
+        let mut xyz = vec![0.; 468 * 3];
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        for &(k, [x, y, z]) in REFERENCE {
+            let depth = z * cp - y * sp;
+            let v = [x * cy + depth * sy, y * cp + z * sp, depth * cy - x * sy];
+            for i in 0..3 {
+                xyz[k * 3 + i] = (v[i] * scale + 90.) as f32;
+            }
+        }
+        let [h, v] = orientation(&xyz).unwrap();
+        assert!((h - yaw).abs() < 1e-5 && (v - pitch).abs() < 1e-5);
+    }
+    assert!(orientation(&[0.; 468 * 3]).is_none());
+}
+
+#[test]
+#[ignore = "requires Linux ONNX Runtime with API 24"]
+fn no_pose_on_blank_input() {
+    let image = Image {
+        width: 280,
+        height: 280,
+        stride: 280,
+        pixels: vec![0; 280 * 280],
+    };
+    let mut tracker = Tracker::new().unwrap();
+    assert!(tracker.direction(&image).unwrap().is_none());
+    assert!(
+        tracker
+            .fit_region(&image, [140., 140., 200.])
+            .unwrap()
+            .is_none()
+    );
+}

@@ -6,6 +6,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
+head-camera = { path = "../camera" }
 head-motion = { path = ".." }
 gtk = { package = "gtk4", version = "0.10" }
 

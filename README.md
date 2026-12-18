@@ -2,7 +2,7 @@
 
 A native Linux head-tracking utility for flight, racing, driving and other simulators. Connect a Tobii Eye Tracker 5, center your head and tune movement once. The default profile works independently of game discovery.
 
-**Design stage.** Try the [Rust and GTK4 concept](concept/README.md) with simulated input. The [optional Linux joystick probe](joystick/README.md) emits synthetic motion. Live tracking and in-game camera movement remain unverified. The [TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux) prototype is a separate Zig checkout.
+**Experimental.** The [Rust and GTK4 app](concept/README.md) supports simulation and live Tobii Eye Tracker 5 infrared input on Linux. It estimates yaw and pitch without Zig or OpenTrack. In-game accuracy and clean installation still need testing. The [Linux joystick probe](joystick/README.md) is a separate synthetic experiment.
 
 Keep the familiar movement of Tobii Extended View on Windows as a reference. Test native output across a flight simulator, Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS). Games may run through Proton. The tracker stays on Linux. See the [compatibility checks](docs/TESTING.md#cross-game-compatibility).
 
@@ -29,7 +29,7 @@ Write the driver, tracking engine, calibration, desktop app and Linux game outpu
 - [Verification plan](docs/TESTING.md) explains how to reproduce the tracking issues and test in the cab.
 - [Release process](docs/RELEASING.md) covers test builds, prereleases and stable Flatpak downloads.
 
-The first decision is whether native Linux input can deliver predictable camera motion across simulator genres. In parallel, establish whether the built-in infrared sensor provides usable images on Linux. Both experiments can proceed without a full settings app.
+The first decision is whether native Linux input can deliver predictable camera motion across simulator genres. Compare the live infrared estimates against the [tracking baseline](docs/TRACKING.md).
 
 ## Credits and licensing
 

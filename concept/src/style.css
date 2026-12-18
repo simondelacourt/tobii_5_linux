@@ -55,3 +55,5 @@ dropdown popover row:focus-visible { outline: 2px solid #90e9db; outline-offset:
 dropdown popover row image { margin-left: 10px; color: #7ce1ca; }
 .wizard {background: #0d171f; color: white; padding: 10px 12px;}
 .error {color: #ffaba2;}
+
+.placement { background: #0d171f; color: white; }

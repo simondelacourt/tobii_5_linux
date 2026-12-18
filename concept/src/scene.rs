@@ -1,6 +1,6 @@
 use gtk::cairo::{Context, RadialGradient};
 use head_motion::{MAX_PITCH, MAX_YAW, Pose};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 fn line(c: &Context, x: f64, y: f64, xx: f64, yy: f64) {
     c.move_to(x, y);
@@ -63,11 +63,18 @@ pub fn draw(c: &Context, w: i32, h: i32, Pose { yaw, pitch }: Pose) {
         c.set_source_rgba(0.54, 0.82, 0.83, 0.55);
         line(c, r * a.sin(), r * a.cos(), 121. * a.sin(), 121. * a.cos());
     }
-    c.set_line_width(3.);
-    c.set_source_rgb(0.43, 0.94, 0.8);
-    let a = yaw.to_radians() - PI / 2.;
-    c.arc(0., 0., 126., a - 0.09, a + 0.09);
-    c.stroke().unwrap();
+    // Scale each axis by its travel so diagonal motion reads consistently.
+    // Cairo's y axis points down. Fade near neutral where direction is noisy.
+    let x = yaw / MAX_YAW;
+    let y = -pitch / MAX_PITCH;
+    let opacity = ((x.hypot(y) - 0.01) / 0.08).clamp(0., 1.);
+    if opacity > 0. {
+        let angle = y.atan2(x);
+        c.set_line_width(3.);
+        c.set_source_rgba(0.43, 0.94, 0.8, opacity);
+        c.arc(0., 0., 126., angle - 0.09, angle + 0.09);
+        c.stroke().unwrap();
+    }
     // Revolve a head profile, rotating each surface point before projection.
     let (sy, cy) = yaw.to_radians().sin_cos();
     let (sp, cp) = pitch.to_radians().sin_cos();
@@ -142,5 +149,39 @@ pub fn draw(c: &Context, w: i32, h: i32, Pose { yaw, pitch }: Pose) {
         c.set_source_rgb(r, g, b);
         c.fill_preserve().unwrap();
         c.stroke().unwrap();
+    }
+}
+
+#[test]
+fn ring_tracks_both_axes_and_has_no_neutral_direction() {
+    use gtk::cairo::{Format, ImageSurface};
+    let render = |yaw, pitch| {
+        let mut surface = ImageSurface::create(Format::ARgb32, 560, 288).unwrap();
+        draw(
+            &Context::new(&surface).unwrap(),
+            560,
+            288,
+            Pose { yaw, pitch },
+        );
+        let stride = surface.stride() as usize;
+        let pixels = surface.data().unwrap();
+        // Inspect the green channel at the four compass points and lower right.
+        [(280, 18), (406, 144), (280, 270), (154, 144), (369, 233)].map(|(x, y)| {
+            let start = y * stride + x * 4;
+            (u32::from_ne_bytes(pixels[start..start + 4].try_into().unwrap()) >> 8) & 255 > 210
+        })
+    };
+    assert_eq!(render(0., 0.), [false; 5]);
+    for (i, (yaw, pitch)) in [
+        (0., 10.),
+        (20., 0.),
+        (0., -10.),
+        (-20., 0.),
+        (MAX_YAW, -MAX_PITCH),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(render(yaw, pitch), std::array::from_fn(|j| i == j));
     }
 }

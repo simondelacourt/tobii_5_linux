@@ -153,9 +153,12 @@ fn layout_and_profiles() {
     assert_eq!(slider.value(), 40.);
     menu.set_selected(3);
     assert_eq!(slider.value(), 76.);
+    if let Ok(port) = std::env::var("HEAD_MOTION_INPUT_PORT") {
+        check_live_output(&win, port.parse().unwrap());
+    }
     press(&win, "Try calibration");
     let cal = window("Calibrate head movement");
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if surface.display().type_().name().contains("Wayland") {
         assert!(cal.is_fullscreen());
         assert_eq!((cal.width(), cal.height()), (mon.width(), mon.height()));
     }
@@ -176,5 +179,105 @@ fn layout_and_profiles() {
             check_width(&win);
         }
     }
+    check_placement(win.downcast_ref().unwrap());
     win.close();
+}
+
+fn check_placement(parent: &gtk::ApplicationWindow) {
+    use crate::{capture::Capture, live::Live, placement::Calibration};
+    let motion = Rc::new(RefCell::new(Motion::default()));
+    let set = |p| motion.borrow_mut().live = Some(Live::Infrared(Box::new(Capture::simulated(p))));
+    set(None);
+    assert!(Calibration::load().is_none());
+    placement::wizard(parent, motion.clone(), gtk::Label::new(None));
+    settle();
+    let win = window("Calibrate Tobii");
+    if gtk::prelude::WidgetExt::display(&win)
+        .type_()
+        .name()
+        .contains("Wayland")
+    {
+        assert!(win.is_fullscreen());
+    }
+    let area = find::<gtk::DrawingArea>(&win);
+    assert_eq!((area.width(), area.height()), (win.width(), win.height()));
+    press(&win, "Continue");
+    std::thread::sleep(Duration::from_millis(500));
+    press(&win, "Capture");
+    assert!(children(win.as_ref()).iter().any(|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains("Keep your face"))
+    }));
+    for (i, p) in [[0., 0.], [-0.2, 0.], [0.2, 0.], [0., 0.1], [0., -0.1]]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(Calibration::load().is_none());
+        std::thread::sleep(Duration::from_millis(500));
+        set(Some(p));
+        press(&win, if i == 4 { "Save" } else { "Capture" });
+    }
+    let [yaw, pitch] = Calibration::load().unwrap().map([0.2, 0.]);
+    assert!((yaw - 1.).abs() < 1e-10 && pitch.abs() < 1e-10);
+    assert!(!win.is_visible());
+}
+
+// An explicit external port keeps this test independent of USB hardware.
+fn check_live_output(win: &gtk::Window, port: u16) {
+    use head_motion::wire::{PORT, Sample};
+    use std::net::{Ipv4Addr, UdpSocket};
+    let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, PORT)).unwrap();
+    rx.set_nonblocking(true).unwrap();
+    let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let send = |yaw: f64, pitch: f64| {
+        let mut data = [0; 48];
+        data[24..32].copy_from_slice(&yaw.to_le_bytes());
+        data[32..40].copy_from_slice(&pitch.to_le_bytes());
+        tx.send_to(&data, (Ipv4Addr::LOCALHOST, port)).unwrap();
+    };
+    let latest = || {
+        let mut buf = [0; 21];
+        let mut last = None;
+        while let Ok(n) = rx.recv(&mut buf) {
+            let t = u64::from_le_bytes(buf[4..12].try_into().unwrap());
+            let s = Sample::decode(&buf[..n], t).unwrap();
+            last = Some((s.yaw, s.pitch));
+        }
+        last
+    };
+    press(win, "Use tracker");
+    send(20., -10.);
+    settle();
+    assert_eq!(latest(), None);
+    press(win, "Start output");
+    latest();
+    send(20., -10.);
+    settle();
+    let (yaw, pitch) = latest().unwrap();
+    // The active saved profile is 76%, 50%, 6%.
+    assert!((yaw - 22.648).abs() < 0.001 && (pitch + 6.4).abs() < 0.001);
+    send(20., -10.);
+    press(win, "Recenter");
+    send(20., -10.);
+    settle();
+    assert_eq!(latest(), Some((0., 0.)));
+    send(40., -10.);
+    settle();
+    assert!(latest().unwrap().0 > 20.);
+    settle();
+    assert_eq!(latest(), Some((0., 0.)));
+    press(win, "Pause");
+    send(40., -10.);
+    settle();
+    assert_eq!(latest(), None);
+    press(win, "Resume");
+    send(40., -10.);
+    settle();
+    assert!(latest().unwrap().0 > 20.);
+    press(win, "Stop output");
+    assert_eq!(latest(), Some((0., 0.)));
+    send(40., -10.);
+    settle();
+    assert_eq!(latest(), None);
+    press(win, "Use preview");
 }

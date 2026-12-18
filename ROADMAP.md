@@ -4,7 +4,7 @@ Provide one native Linux head tracker for flight, driving and other simulators. 
 
 ## Current status
 
-The [Rust receiver](bridge/README.md) passed synthetic tests in an isolated Proton client. The Rust preview and synthetic command sequence share a camera pose format. The Zig prototype streams estimated head movement to OpenTrack under Proton. In-game direction, accuracy and direct delivery still need verification.
+The [Rust receiver](bridge/README.md) passed synthetic tests in an isolated Proton client. The Rust preview and synthetic command sequence share a camera pose format. The GTK app now reads infrared frames directly in Rust and estimates yaw and pitch. In-game direction, accuracy and direct delivery still need verification.
 
 ## Vision
 
@@ -20,11 +20,11 @@ Start with the [task list](docs/TASKS.md). Use [synthetic poses](docs/TESTING.md
 
 - [ ] Test the [general-purpose concept](concept/README.md) without a game installed. Establish baselines in a flight simulator, ETS2 and ATS.
 - [ ] Drive cockpit and cab cameras from a native Rust process with synthetic inputs. Repeat from a Flatpak without OpenTrack or any tracker process under Proton.
-- [ ] Check whether the tracker's built-in infrared camera can supply usable frames on Linux.
+- [x] Check whether the tracker's built-in infrared camera can supply usable frames on Linux.
 
 ### Next
 
-- [ ] Bring live Tobii input into Rust with documented source provenance.
+- [x] Bring live Tobii input into Rust with documented source provenance.
 - [ ] Compare mirror checks, dashboard glances, blinks and recovery against the Windows driving benchmark in the trucking tests. Check instrument scans and side views in a flight simulator.
 
 ### Later
