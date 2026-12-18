@@ -1,6 +1,6 @@
 # Release process
 
-[Headway Flatpak](../.github/workflows/flatpak.yml) builds x86_64 test bundles on branch pushes, pull requests and manual runs. Artifacts expire after three days. Tag releases and Flathub publication are planned separately.
+[Headway Flatpak](../.github/workflows/flatpak.yml) builds x86_64 test bundles on branch pushes, pull requests and manual runs. Artifacts expire after three days. Release candidate tags publish a prerelease with the verified Flatpak and checksum. Stable tags create a draft for maintainer review. Flathub submission remains separate.
 
 ## Test a bundle
 
@@ -28,18 +28,18 @@ Run `bash packaging/build-flatpak.sh` from the checkout on x86_64 Linux with Rus
 - Review [Flathub requirements](https://docs.flathub.org/docs/for-app-authors/requirements) before packaging. Use publicly available, pinned sources and verify an offline build with dependencies available. Keep the GitHub bundle out of the Flathub build inputs.
 - Under the [generative AI policy](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy), a human must author the Flathub manifest without AI assistance and personally handle the submission and review correspondence. Track the affected parts and approximate extent of AI-generated material included in the application or packaging for disclosure. Acceptance is subject to review.
 
-## Planned release automation
+## Release automation
 
 | Trigger | GitHub Actions | What users see |
 | --- | --- | --- |
-| Pull request | Check formatting, Clippy, tests and synthetic pose replay. Validate the Flatpak build when packaging or application code changes. | Check results on the PR |
-| Merge to main | Build the Flatpak and run a sandboxed smoke test with synthetic input. Keep the bundle for three days. | A short-lived test build for contributors |
+| Pull request | Test the Rust workspace and GTK app, then build the Flatpak. | Check results on the PR |
+| Merge to main | Build the Flatpak and check model loading before export. Keep the bundle for three days. | A short-lived test build for contributors |
 | Candidate tag such as `v0.1.0-rc.1` | Check the version, rerun validation, build the bundle and generate SHA-256 checksums. Create a GitHub prerelease. | An opt-in test download with known limitations |
 | Stable tag such as `v0.1.0` | Build and validate the final version once. Attach the bundle and checksums to a **draft** GitHub Release. | The previous stable version remains available until a maintainer publishes the draft |
 
 ## Maintainer checklist
 
-1. Prepare a release PR with the version, AppStream metadata and short notes. Use the same version in Cargo and desktop metadata. A tag adds the leading `v`. Keep candidate and stable version identifiers distinct.
+1. Prepare a release PR with the version, AppStream metadata and short notes in `docs/releases/vX.Y.Z.md` or `docs/releases/vX.Y.Z-rc.N.md`. Update the Headway version in `concept/Cargo.lock` too. Use the same version in Cargo and desktop metadata. A tag adds the leading `v`. Keep candidate and stable version identifiers distinct.
 2. Tag a reviewed commit from main. Limit release writes to the publishing job. Keep pull request jobs read-only and pin third-party actions to reviewed commit hashes.
 3. Invite testers to try a prerelease. Record the build hash, Proton version and results for each game. Fixes get a fresh candidate tag.
 4. For stable, compare changes since the accepted candidate. Download the exact draft bundle, verify its checksum and run the [driving benchmark](TESTING.md#driving-benchmark) with a real Tobii 5 in **both ETS2 and ATS**. Check clean install, upgrade, saved calibration, reconnect, pause and recenter. Record results against the draft checksum. A hosted runner cannot verify these hardware checks.

@@ -12,4 +12,9 @@
   <launchable type="desktop-id">io.github.simondelacourt.Headway.desktop</launchable>
   <url type="homepage">https://github.com/simondelacourt/tobii_5_linux</url>
   <provides><binary>headway</binary></provides>
+  <releases>
+    <release version="0.1.0-rc.1" date="2026-12-18" type="development">
+      <description><p>First test build with infrared head tracking, guided calibration and saved profiles.</p></description>
+    </release>
+  </releases>
 </component>

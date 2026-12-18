@@ -8,7 +8,7 @@ A native Linux head-tracking utility for flight, racing, driving and other simul
 
 Keep the familiar movement of Tobii Extended View on Windows as a reference. Test native output across a flight simulator, Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS). Games may run through Proton. The tracker stays on Linux. See the [compatibility checks](docs/TESTING.md#cross-game-compatibility).
 
-Flathub is the planned home for installation and updates. For a test build, open [GitHub Actions](https://github.com/simondelacourt/tobii_5_linux/actions), select a successful **Headway Flatpak** run and download **Headway-Linux-x86_64**. Extract the archive and follow the [installation instructions](docs/RELEASING.md#test-a-bundle).
+Flathub is the planned home for installation and updates. Download **Headway.flatpak** and its checksum from [GitHub Releases](https://github.com/simondelacourt/tobii_5_linux/releases) and follow the [installation instructions](docs/RELEASING.md#test-a-bundle). Previews from individual branches are available as temporary [Actions artifacts](https://github.com/simondelacourt/tobii_5_linux/actions).
 
 ## Proton bridge experiment
 
