@@ -1,4 +1,6 @@
 [workspace]
+members = ["joystick"]
+default-members = [".", "joystick"]
 exclude = ["concept"]
 resolver = "3"
 

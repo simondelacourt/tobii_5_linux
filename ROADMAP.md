@@ -4,7 +4,7 @@ Provide one native Linux head tracker for flight, driving and other simulators. 
 
 ## Current status
 
-The Rust preview and synthetic command sequence share a camera pose format. The Zig prototype streams estimated head movement to OpenTrack under Proton. In-game direction, accuracy and direct delivery still need verification.
+The [Rust receiver](bridge/README.md) passed synthetic tests in an isolated Proton client. The Rust preview and synthetic command sequence share a camera pose format. The Zig prototype streams estimated head movement to OpenTrack under Proton. In-game direction, accuracy and direct delivery still need verification.
 
 ## Vision
 

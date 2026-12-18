@@ -1,0 +1,32 @@
+# Experimental Proton receiver
+
+A native Linux process sends synthetic head poses to a small Rust DLL loaded in a Win64 test client. No standalone Windows tracker, OpenTrack, tracker hardware or game registration is needed for this test. The test client stands in for a game. **Do not install this prototype in a game prefix.**
+
+## Reproduce from the repository root
+
+Tested on x86-64 Bazzite with Rust 1.94.0, installed rust-src, Rust's bundled linker and native Steam's Proton 10.0. The bridge has a separate Cargo workspace so the native build stays independent. The cross-build uses the experimental Cargo build-std facility. The local bootstrap setting applies only to this build, and can be omitted on an appropriate nightly toolchain. No Windows SDK or precompiled Windows target libraries are required.
+
+```sh
+RUSTC_BOOTSTRAP=1 \
+CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" \
+cargo build --manifest-path bridge/Cargo.toml --release --locked --offline \
+  --target x86_64-pc-windows-msvc -Zbuild-std=core -Zbuild-std-features=compiler-builtins-mem
+
+probe=$(mktemp -d)
+STEAM_ROOT="$HOME/.local/share/Steam" PROBE_DIR="$probe" \
+  cargo test --locked --test proton -- --ignored --nocapture
+```
+
+The test creates a fresh prefix under the temporary directory and refuses to reuse it. Its report is in `$probe/prefix/pfx/drive_c/head-motion-test.log`. Keep the test port free and stop any other replay before starting. The temporary prefix can be discarded after the test. The Win64 executable is a test fixture only. Neither artifact is installed by these commands.
+
+## What passed on 2026-12-18
+
+The test program imported NPClient64.dll from its own build directory under Proton 10.0. A native Rust test sent all nine two-second poses, including ±20° yaw and ±10° pitch. The client checked the returned angles, status and checksum. It also checked a missing sender, receiver restart, a new sender, recentering and loss of input while turned. The host bound the port again after exit. The client and library share the frame definition and checksum routine, so this is a transport and behavior check. Independent validation against a real game is still required.
+
+## Wire format and limitations
+
+UDP on 127.0.0.1 port 45871 carries exactly 20 bytes. The first four bytes are ASCII HM01. The rest are a little-endian u64 Unix timestamp in milliseconds followed by two little-endian f32 angles in degrees, yaw then pitch. Right and up are positive. Packets more than 250 ms old, future timestamps, invalid angles and old versions are discarded. On the next poll after expiry, the DLL reports disabled with zero rotation. This is a fixed, unauthenticated loopback port. Other local processes could send poses. Only one receiver can listen at a time.
+
+The [native replay](../examples/bridge_replay.rs) can send the same sequence manually with `cargo run --locked --example bridge_replay`. It transmits locally even if no receiver is running.
+
+The adapter implements the basic NPClient polling path for yaw and pitch. It does not provide vendor signature data, encrypted profiles, translation or roll. NP_GetSignature returns failure. A client requiring those features may reject it. Full ETS2 startup, signs, sensitivity, camera response, ATS, flight simulators, live Tobii input and Flatpak delivery remain unverified. Any game test must preserve the existing client registration and have a rollback path. See [Proton investigation](../docs/PROTON.md) and [source credits](../ATTRIBUTION.md).

@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "head-motion-bridge"
+version = "0.1.0"
+license = "GPL-3.0-only"
+edition = "2024"
+publish = false
+
+[lib]
+name = "NPClient64"
+crate-type = ["cdylib"]
+
+[profile.release]
+panic = "abort"

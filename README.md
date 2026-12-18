@@ -2,11 +2,15 @@
 
 A native Linux head-tracking utility for flight, racing, driving and other simulators. Connect a Tobii Eye Tracker 5, center your head and tune movement once. The default profile works independently of game discovery.
 
-**Design stage.** Try the [Rust and GTK4 concept](concept/README.md) with simulated input. Live tracking and game delivery remain unimplemented in Rust. The [TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux) prototype is a separate Zig checkout.
+**Design stage.** Try the [Rust and GTK4 concept](concept/README.md) with simulated input. The [optional Linux joystick probe](joystick/README.md) emits synthetic motion. Live tracking and in-game camera movement remain unverified. The [TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux) prototype is a separate Zig checkout.
 
 Keep the familiar movement of Tobii Extended View on Windows as a reference. Test native output across a flight simulator, Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS). Games may run through Proton. The tracker stays on Linux. See the [compatibility checks](docs/TESTING.md#cross-game-compatibility).
 
 Flathub is the planned home for installation and updates. GitHub will carry test builds and fallback downloads.
+
+## Proton bridge experiment
+
+The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. No game installation is available yet.
 
 ## Test camera movement
 

@@ -1,11 +1,17 @@
 # Credits and source provenance
 
-This repository currently contains planning documents. The experimental Zig build lives in a separate checkout. The following credits describe the work behind our research. No third-party implementation, model or binary is bundled here.
+The Linux joystick probe uses [evdev 0.13.2](https://crates.io/crates/evdev/0.13.2) under MIT or Apache-2.0 for Rust access to Linux uinput. It needs no separate native library. See Cargo.lock for transitive dependencies. The experimental Zig build lives in a separate checkout. The following credits describe the work behind our research. No third-party implementation, model or binary is bundled here.
 
 ## Foundations
 
 - **[Aetherall and the tobiifree contributors](https://github.com/Aetherall/tobiifree)** developed the USB protocol implementation, driver and Linux daemon on which the prototype depends. [GPL version 3](https://github.com/Aetherall/tobiifree/blob/main/LICENSE).
 - **[Ridoc and the TobiiArgus contributors](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux/tree/deeb856d542e4c4d31bbf066462c514a71d89d0c)** built the OpenTrack bridge, head movement estimation and calibration interface we evaluated. Our local prototype adapts that revision for head-only steering, tracking recovery and guided centering. [GPL version 3](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux/blob/deeb856d542e4c4d31bbf066462c514a71d89d0c/LICENSE).
+
+## Rust receiver experiment
+
+The NPClient frame layout, angle scaling, exported function declarations and fixed-size checksum in `bridge/src/frame.rs` and `bridge/src/lib.rs` were implemented on 2026-12-18 with reference to [uglyDwarf’s LinuxTrack client](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/wine_bridge/client/NPClient_main.c) and the [OpenTrack adaptation](https://github.com/opentrack/opentrack/blob/04a6ea003dc4613c8416e8fe261c73f3911c617e/contrib/npclient/npclient.c). The Rust checksum handles only the 68-byte pose frame. The transport is a new loopback protocol. No vendor binary, signature table or game key was incorporated.
+
+LinuxTrack credits uglyDwarf, copyright 2015. See the [MIT notice](bridge/LinuxTrack-LICENSE.md) and [OpenTrack module credits](bridge/README-CREDIT.txt). LinuxTrack’s client header identifies historical use of winedump. Our experiment used published source and did not download or analyze Windows binaries. Review provenance and distribution terms before shipping a game adapter.
 
 ## Other references
 

@@ -1,6 +1,7 @@
 //! Camera angles in degrees. Positive yaw looks right and positive pitch looks up.
 //! Each game adapter must verify its own axis conventions.
 
+pub mod wire;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     pub yaw: f64,

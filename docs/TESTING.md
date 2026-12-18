@@ -42,9 +42,9 @@ Park the truck in daylight with both mirrors visible. Keep the same seat, camera
 | Return to neutral | No residual tilt, sideways motion or zoom |
 | Move only the eyes | Camera stays still |
 
-Run `cargo run --locked --example replay` from the repository root for a dry run. The example prints each command and its hold time. The next step is to feed the same `head_motion::test_sequence()` poses directly to the Linux output adapter, bypassing profile sensitivity.
+Run `cargo run --locked --example replay` from the repository root for a dry run. The example prints each command and its hold time. The [Linux joystick experiment](../joystick/README.md) sends the same sequence to two absolute axes, bypassing profile sensitivity.
 
-For direct output, inject 0°, ±20° yaw and ±10° pitch separately, holding each for two seconds with neutral between steps. Compare commanded angles, native device events and cab movement. Log which sign moves which way. Do not infer this from the front-facing octopus. Verify a second launch with no OpenTrack, tracker DLL or Windows tracker process. Confirm only native Linux tracker components are installed. Repeat with Steam Input enabled and disabled.
+For direct output, inject 0°, ±20° yaw and ±10° pitch separately, holding each for two seconds with neutral between steps. Compare commanded angles, native device events and cab movement. Log which sign moves which way. Do not infer this from the front-facing octopus. Verify a second launch without OpenTrack or any separate Windows tracker process. For the [receiver experiment](../bridge/README.md), verify the loaded DLL path and confirm rollback restores the previous client. Test native-only outputs separately. Repeat with Steam Input enabled and disabled.
 
 ## Synthetic regression cases
 
@@ -71,7 +71,7 @@ For the first comparison, use the prototype's 250 ms hold and 120°/s return spe
 
 ## Rust build checks
 
-1. Start from a clean checkout with no Zig compiler, Zig cache, TobiiArgus checkout or prebuilt prototype components. Build the tracker and its game output from source for Linux only. Run the Rust tests, including synthetic pose replay.
+1. Start from a clean checkout with no Zig compiler, Zig cache, TobiiArgus checkout or prebuilt prototype components. Build the tracker for Linux and cross-build the optional Proton receiver separately from Rust source. Run the Rust tests, including synthetic pose replay.
 2. Review Cargo dependencies, build scripts, Flatpak sources and bundled binaries for Zig tools or artifacts. Record the source and licence of each required native library. A missing compiler alone cannot rule out prebuilt Zig code.
 3. Build the Flatpak from that checkout. On a clean host, confirm live tracking works with no prototype daemon, socket or settings. Repeat the cab direction and recovery tests.
 

@@ -1,0 +1,158 @@
+#![no_std]
+#![allow(non_snake_case)]
+//! Experimental game-side adapter. The tracking process remains native Linux.
+mod frame;
+mod receiver;
+#[allow(dead_code)]
+#[path = "../../src/wire.rs"]
+mod wire;
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use frame::Frame;
+use receiver::Receiver;
+
+mod runtime;
+
+#[derive(Default)]
+struct State {
+    receiver: Option<Receiver>,
+    frame: u16,
+    center: (f32, f32),
+}
+
+struct Shared(UnsafeCell<State>);
+// SAFETY: only access through with_state, under exclusive atomic acquisition.
+unsafe impl Sync for Shared {}
+static STATE: Shared = Shared(UnsafeCell::new(State {
+    receiver: None,
+    frame: 0,
+    center: (0., 0.),
+}));
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+// Return disabled on concurrent or reentrant calls rather than blocking a game thread.
+fn with_state(f: impl FnOnce(&mut State) -> i32) -> i32 {
+    if BUSY.swap(true, Ordering::Acquire) {
+        return 1;
+    }
+    // SAFETY: only the caller that acquired BUSY can reach this point.
+    let result = f(unsafe { &mut *STATE.0.get() });
+    BUSY.store(false, Ordering::Release);
+    result
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_StartDataTransmission() -> i32 {
+    with_state(|s| {
+        if s.receiver.is_none() {
+            s.receiver = Receiver::open();
+        }
+        i32::from(s.receiver.is_none())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_StopDataTransmission() -> i32 {
+    with_state(|s| {
+        *s = State::default();
+        0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_ReCenter() -> i32 {
+    with_state(|s| {
+        if let Some(p) = s.receiver.as_mut().and_then(Receiver::poll) {
+            s.center = (p.yaw, p.pitch);
+            0
+        } else {
+            1
+        }
+    })
+}
+
+/// # Safety
+/// Caller must supply a writable 68-byte NPClient frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn NP_GetData(out: *mut Frame) -> i32 {
+    if out.is_null() {
+        return 1;
+    }
+    let mut result = Frame::new(0, None);
+    let status = with_state(|s| {
+        let angles = s.receiver.as_mut().and_then(Receiver::poll).map(|p| {
+            (
+                (p.yaw - s.center.0).clamp(-180., 180.),
+                (p.pitch - s.center.1).clamp(-90., 90.),
+            )
+        });
+        s.frame = s.frame.wrapping_add(1);
+        result = Frame::new(s.frame, angles);
+        result.status as i32
+    });
+    unsafe {
+        out.write_unaligned(result);
+    }
+    status
+}
+
+/// # Safety
+/// Caller must supply a writable 16-bit version.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn NP_QueryVersion(out: *mut u16) -> i32 {
+    if out.is_null() {
+        return 1;
+    }
+    unsafe {
+        out.write_unaligned(0x0500);
+    }
+    0
+}
+
+// This prototype deliberately has no vendor signature or per-game encryption.
+/// # Safety
+/// Caller must supply two writable 200-byte signature fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn NP_GetSignature(out: *mut u8) -> i32 {
+    if !out.is_null() {
+        unsafe {
+            out.write_bytes(0, 400);
+        }
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_RegisterWindowHandle(_: usize) -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_UnregisterWindowHandle() -> i32 {
+    NP_StopDataTransmission()
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_RequestData(_: u16) -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_RegisterProgramProfileID(_: u16) -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_StartCursor() -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_StopCursor() -> i32 {
+    0
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_GetParameter(_: i32, _: usize) -> i32 {
+    1
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn NP_SetParameter(_: i32, _: usize) -> i32 {
+    1
+}
