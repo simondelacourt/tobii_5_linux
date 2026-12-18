@@ -42,7 +42,13 @@ EOF
 flatpak build-finish --command=headway --socket=wayland --socket=fallback-x11 \
     --share=ipc --share=network --device=dri --device=usb \
     --env=ORT_DYLIB_PATH=/app/lib/libonnxruntime.so.1 "$app"
-flatpak build-export "$work/repo" "$app" test
+# The Actions job already runs in an unprivileged container. Its seccomp
+# policy prevents spawning a nested bubblewrap for the icon validator.
+export_flags=()
+if [[ ${GITHUB_ACTIONS:-} == true && -f /.dockerenv ]]; then
+    export_flags+=(--disable-sandbox)
+fi
+flatpak build-export "${export_flags[@]}" "$work/repo" "$app" test
 flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
     "$work/repo" dist/Headway.flatpak "$id" test
 (cd dist && sha256sum Headway.flatpak > Headway.flatpak.sha256)
