@@ -1,0 +1,180 @@
+use super::*;
+use std::time::{Duration, Instant};
+
+fn settle() {
+    let ctx = glib::MainContext::default();
+    let end = Instant::now() + Duration::from_millis(210);
+    while Instant::now() < end {
+        while ctx.iteration(false) {}
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+fn children(w: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut list = vec![w.clone()];
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        list.extend(children(&c));
+        child = c.next_sibling();
+    }
+    list
+}
+fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> T {
+    children(root.as_ref())
+        .into_iter()
+        .find_map(|w| w.downcast::<T>().ok())
+        .expect("missing widget")
+}
+fn press(root: &impl IsA<gtk::Widget>, label: &str) {
+    let w = children(root.as_ref())
+        .into_iter()
+        .find_map(|w| {
+            w.downcast::<gtk::Label>()
+                .ok()
+                .filter(|l| l.text() == label)
+        })
+        .unwrap_or_else(|| panic!("missing {label}"));
+    w.ancestor(gtk::Button::static_type())
+        .and_downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle();
+}
+fn window(title: &str) -> gtk::Window {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .find_map(|w| {
+            w.downcast::<gtk::Window>()
+                .ok()
+                .filter(|w| w.is_visible() && w.title().as_deref() == Some(title))
+        })
+        .unwrap_or_else(|| panic!("missing {title}"))
+}
+fn check_width(win: &gtk::Window) {
+    for w in children(win.as_ref()) {
+        if !w.is_mapped() {
+            continue;
+        }
+        if let Some(label) = w.downcast_ref::<gtk::Label>()
+            && label.has_css_class("profile-name")
+        {
+            let layout = label.layout();
+            let (width, height) = layout.pixel_size();
+            assert!(!layout.is_ellipsized());
+            assert!(
+                width <= label.width() + 1 && height <= label.height() + 1,
+                "Profile {width}x{height} clipped in {}x{}",
+                label.width(),
+                label.height()
+            );
+        }
+        if w.is::<gtk::Label>() || w.is::<gtk::Scale>() || w.is::<gtk::Button>() {
+            let b = w.compute_bounds(win).unwrap();
+            assert!(
+                b.x() >= -1. && b.x() + b.width() <= win.width() as f32 + 1.,
+                "{:?} bounds {b:?} window {}",
+                w.type_(),
+                win.width()
+            );
+        }
+    }
+    if let Some(scroll) = win.child().and_downcast::<gtk::ScrolledWindow>() {
+        let adj = scroll.hadjustment();
+        assert!(
+            adj.upper() <= adj.page_size() + 1.,
+            "Horizontal overflow {} > {}",
+            adj.upper(),
+            adj.page_size()
+        );
+        let v = scroll.vadjustment();
+        settle();
+        v.set_value(v.upper() - v.page_size());
+        settle();
+        let bottom = children(win.as_ref())
+            .into_iter()
+            .find_map(|w| {
+                w.downcast::<gtk::Label>()
+                    .ok()
+                    .filter(|l| l.text() == "Try calibration")
+            })
+            .unwrap();
+        let b = bottom.compute_bounds(win).unwrap();
+        assert!(
+            b.y() >= 0. && b.y() + b.height() <= win.height() as f32,
+            "calibration unreachable: {b:?}"
+        );
+        v.set_value(0.);
+    }
+}
+
+#[test]
+#[ignore = "runs in an isolated graphical session with a temporary XDG_CONFIG_HOME"]
+fn layout_and_profiles() {
+    let config = std::env::var("XDG_CONFIG_HOME").unwrap();
+    assert!(std::path::Path::new(&config).starts_with(std::env::temp_dir()));
+    assert!(!Profiles::path().exists());
+    gtk::init().unwrap();
+    let app = gtk::Application::builder()
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    build(&app);
+    settle();
+    let win = window("Head tracking · Concept");
+    let surface = win.surface().unwrap();
+    let mon = surface
+        .display()
+        .monitor_at_surface(&surface)
+        .unwrap()
+        .geometry();
+    println!(
+        "Logical {}x{}, window {}x{}",
+        mon.width(),
+        mon.height(),
+        win.width(),
+        win.height()
+    );
+    assert!(win.width() <= mon.width() && win.height() <= mon.height());
+    check_width(&win);
+    press(&win, "Save as…");
+    let dialog = window("Save profile as");
+    let entry: gtk::Entry = find(&dialog);
+    entry.set_text("Microsoft Flight Simulator 2024 – Cockpit view");
+    press(&dialog, "Save");
+    let slider: gtk::Scale = find(&win);
+    slider.set_value(76.);
+    settle();
+    settle();
+    let saved = Profiles::load(&Profiles::path()).unwrap();
+    assert_eq!(saved.items[saved.selected].values[0], 76.);
+    let menu: gtk::DropDown = find(&win);
+    check_width(&win);
+    menu.set_selected(1);
+    assert_eq!(slider.value(), 40.);
+    menu.set_selected(3);
+    assert_eq!(slider.value(), 76.);
+    press(&win, "Try calibration");
+    let cal = window("Calibrate head movement");
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        assert!(cal.is_fullscreen());
+        assert_eq!((cal.width(), cal.height()), (mon.width(), mon.height()));
+    }
+    let area: gtk::DrawingArea = find(&cal);
+    assert!(area.height() > 80);
+    check_width(&cal);
+    for _ in 0..4 {
+        press(&cal, "Next");
+    }
+    press(&cal, "Finish");
+    assert!(!cal.is_visible());
+    if std::env::var_os("CHECK_RESIZE").is_some() {
+        for width in [720, 480, 360, 600, 860] {
+            win.set_default_size(width, 510);
+            settle();
+            println!("Resize {width} -> {}x{}", win.width(), win.height());
+            assert!(win.width() <= width + 2);
+            check_width(&win);
+        }
+    }
+    win.close();
+}

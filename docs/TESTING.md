@@ -6,6 +6,14 @@ Record date, build revision, input source, output interface, desktop, display sc
 
 Initial reference environment: Bazzite GNOME, native Steam, ETS2 app ID 227300, Proton 10 and a 5120 × 2160 display at 125%. The prototype uses an existing udev rule and OpenTrack inside the prefix. Repeat packaging tests on a clean environment to avoid relying on either.
 
+## Cross-game compatibility
+
+Verify that setup, neutral preview, calibration and manual profile selection work with no Steam client running. Exercise a default profile without a game identifier. Check that overrides for one title never change another.
+
+Select a flight simulator with a documented head input or camera binding. Record title, version, native or Proton runtime, output protocol and supported axes. Look left and right at the wings, down at the instruments and back to the horizon. Check a sustained turn, center stability and coexistence with a flight stick, throttle and rudder pedals. Record roll and positional tracking separately. Repeat with the packaged build.
+
+Report each combination as verified, failed or untested. All flight simulator support is currently untested.
+
 ## Driving benchmark
 
 Use the familiar Windows Tobii driving experience as the reference. Record driver feedback or observations from normal gameplay, without acquiring or analyzing proprietary binaries. Keep the same seating distance, cab view and field of view across comparisons. If a Windows comparison is unavailable, mark similarity unverified.
@@ -33,6 +41,8 @@ Park the truck in daylight with both mirrors visible. Keep the same seat, camera
 | Pitch down, center, up | Dashboard, road, upper windshield |
 | Return to neutral | No residual tilt, sideways motion or zoom |
 | Move only the eyes | Camera stays still |
+
+Run `cargo run --locked --example replay` from the repository root for a dry run. The example prints each command and its hold time. The next step is to feed the same `head_motion::test_sequence()` poses directly to the Linux output adapter, bypassing profile sensitivity.
 
 For direct output, inject 0°, ±20° yaw and ±10° pitch separately, holding each for two seconds with neutral between steps. Compare commanded angles, native device events and cab movement. Log which sign moves which way. Do not infer this from the front-facing octopus. Verify a second launch with no OpenTrack, tracker DLL or Windows tracker process. Confirm only native Linux tracker components are installed. Repeat with Steam Input enabled and disabled.
 

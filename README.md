@@ -1,12 +1,16 @@
 # Tobii Eye Tracker 5 on Linux
 
-Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS) are the first two targets. The tracker runs natively on Linux. Only the games run through Steam Proton. Install one Flatpak, connect the tracker, center your head and drive. Looking at the speedometer with just your eyes should leave the cab view alone.
+A native Linux head-tracking utility for flight, racing, driving and other simulators. Connect a Tobii Eye Tracker 5, center your head and tune movement once. The default profile works independently of game discovery.
 
-**Planning stage.** This repository contains the plan for a Rust application. The existing [TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux) prototype is a separate Zig checkout. There is no Rust release or Flatpak to install yet.
+**Design stage.** Try the [Rust and GTK4 concept](concept/README.md) with simulated input. Live tracking and game delivery remain unimplemented in Rust. The [TobiiArgus](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux) prototype is a separate Zig checkout.
 
-Aim for the familiar feel of Tobii Extended View on Windows. Set up once, launch either game normally and check a mirror with a comfortable head turn. See the [driving benchmark](docs/TESTING.md#driving-benchmark).
+Keep the familiar movement of Tobii Extended View on Windows as a reference. Test native output across a flight simulator, Euro Truck Simulator 2 (ETS2) and American Truck Simulator (ATS). Games may run through Proton. The tracker stays on Linux. See the [compatibility checks](docs/TESTING.md#cross-game-compatibility).
 
 Flathub is the planned home for installation and updates. GitHub will carry test builds and fallback downloads.
+
+## Test camera movement
+
+Run `cargo test --locked` from the repository root to test the Rust movement library. Run `cargo run --locked --example replay` for an 18-second sequence of camera commands printed as CSV. This needs no GTK, tracker or game.
 
 ## Rust first
 
@@ -21,7 +25,7 @@ Write the driver, tracking engine, calibration, desktop app and Linux game outpu
 - [Verification plan](docs/TESTING.md) explains how to reproduce the tracking issues and test in the cab.
 - [Release process](docs/RELEASING.md) covers test builds, prereleases and stable Flatpak downloads.
 
-The first decision is whether native Linux input can deliver predictable camera motion in both games under Proton. In parallel, establish whether the built-in infrared sensor provides usable images on Linux. Both experiments can proceed without a full settings app.
+The first decision is whether native Linux input can deliver predictable camera motion across simulator genres. In parallel, establish whether the built-in infrared sensor provides usable images on Linux. Both experiments can proceed without a full settings app.
 
 ## Credits and licensing
 

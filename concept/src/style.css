@@ -1,0 +1,57 @@
+.body {background: #161a20; color: #f3f5f7; font: 14px "Cantarell","Noto Sans",sans-serif;}
+.body {padding: 18px 22px;}
+.strong, .buttontext, .body button, .on, .number {font-weight:600;}
+.badge {font-size:13px;font-weight:600;color:#93e5d7;background:#1a3e3b;padding:5px 11px;border-radius:20px;}
+.title {font-size:25px;font-weight:800;letter-spacing:-0.6px;}
+.heading {font-size:18px;font-weight:700;}
+.muted {color:#b4bdc8;font-size:14px;}
+.preview,.panel {background:#232931; border-radius:16px;box-shadow:inset 0 0 0 1px #343b44;}
+.panel {padding:15px 17px;}
+.actions {padding:10px 14px;}
+.on {color:#7ee3ca;}
+.body button {background:#363e49;border:0;border-radius:9px;color:#f7f8fa;box-shadow:none;text-shadow:none;padding:8px 15px;min-height:23px;}
+.body button:hover {background:#47515e;}
+.body button.accent {background:#7ce1ca;color:#102624;}
+.body button.accent:hover {background:#a0f4dd;}
+.body button:focus-visible,scale:focus-visible {outline:2px solid #90e9db;outline-offset:2px;}
+.number {color:#98e6d3;font-feature-settings:"tnum";}
+scale trough {background:#434c59;min-height:5px;border:0;}
+scale highlight {background:#73d8bf;border:0;}
+scale slider {background:#e5fff9;border:0;min-width:16px;min-height:16px;margin:-6px;}
+scale highlight {margin:0;min-width:0;min-height:0;}
+.badge {margin:4px;}
+
+headerbar {
+    background: #20252c;
+    color: #f3f5f7;
+    border-bottom: 1px solid #343b44;
+    box-shadow: none;
+    font: 14px "Cantarell", "Noto Sans", sans-serif;
+}
+headerbar windowcontrols button {
+    color: #e4e9ef;
+}
+
+dropdown popover contents {
+    background: #232931;
+    color: #f3f5f7;
+    border: 1px solid #434c59;
+    border-radius: 12px;
+    padding: 5px;
+}
+dropdown popover listview,
+dropdown popover row {
+    background: transparent;
+    color: #f3f5f7;
+}
+dropdown popover row {
+    padding: 9px 11px;
+    border-radius: 7px;
+}
+dropdown popover row:hover { background: #363e49; }
+dropdown popover row:selected,
+dropdown popover row:checked { background: #1a3e3b; color: #93e5d7; }
+dropdown popover row:focus-visible { outline: 2px solid #90e9db; outline-offset: -2px; }
+dropdown popover row image { margin-left: 10px; color: #7ce1ca; }
+.wizard {background: #0d171f; color: white; padding: 10px 12px;}
+.error {color: #ffaba2;}
