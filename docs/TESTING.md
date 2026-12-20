@@ -21,6 +21,10 @@ The development build passed 29 automated GTK package tests and a separate 1920 
 
 Additional tests check the onset of small turns, vertical jitter, and deliberate nods. Synthetic pitch tests check both signs of a short nod, unequal up and down travel, and center dead zones of 10% and 30%. For live acceptance, keep the game's response settings fixed and start with the default profile. Calibrate at comfortable limits. Hold each mirror turn and dashboard glance for five seconds. Check final reach separately from time to settle. Repeat with higher smoothing and confirm the same final angle. Check an ordinary blink, an extended face loss and a second loss during return. Confirm there is no abrupt jump and that the game follows again. Record game multipliers alongside the results.
 
+### RC5 automatic centering
+
+The development build passed 32 app tests and an isolated GTK run with synthetic input. The GTK run covered widths from 360 to 860 logical pixels and restored a pre-RC5 calibration after toggling between automatic and saved settings. Synthetic tests checked turns in both directions, held glances, loss and reacquisition. Live driving with automatic centering remains open.
+
 ## Cross-game compatibility
 
 Verify that setup, neutral preview, calibration and manual profile selection work with no Steam client running. Exercise a default profile without a game identifier. Check that overrides for one title never change another.
@@ -75,6 +79,10 @@ Use generated samples and a controllable clock. The historical replay used 30 ms
 | Disconnect USB, then reconnect | Show device state and resume once without duplicate readers |
 
 For the first comparison, use the prototype's 250 ms hold and 120°/s return speed. For a held 106° output, allow 1.2 seconds to reach neutral under continuous loss. These are starting values to tune against driving tests. Output signs and magnitudes depend on the response curve.
+
+## Automatic centering
+
+Test with no settings and with an RC4 calibration file. Face forward and hold still until tracking starts. Compare equal left and right turns, including with a slight nod. Hold a turn for five seconds, leave the frame and return. Check that the neutral direction has stayed fixed. With output stopped, switch **Use saved calibration** on and off and restart. Check that the preference persists and the original measurements and profile still match.
 
 ## Guided calibration
 

@@ -27,6 +27,7 @@ pub struct Capture {
     history: VecDeque<(Instant, [f64; 2])>,
     pub calibration: Calibration,
     centered: bool,
+    pub using_saved: bool,
     face_visible: bool,
     smooth: [f64; 2],
     recovery: Option<Recovery>,
@@ -35,7 +36,7 @@ pub struct Capture {
 
 impl Capture {
     pub fn start() -> io::Result<Self> {
-        let capture = Self::new(Calibration::load());
+        let capture = Self::new(Calibration::enabled());
         let inbox = &capture.inbox;
         let worker = Arc::downgrade(inbox);
         std::thread::Builder::new()
@@ -90,6 +91,7 @@ impl Capture {
             history: VecDeque::new(),
             calibration: saved.unwrap_or_default(),
             centered: saved.is_some(),
+            using_saved: saved.is_some(),
             smooth: [0.; 2],
             recovery: None,
             last_tick: Instant::now(),
@@ -121,25 +123,59 @@ impl Capture {
             .then_some(avg)
     }
 
-    pub fn apply(&mut self, calibration: Calibration) {
-        self.calibration = calibration;
-        self.centered = true;
+    pub fn select(&mut self, saved: Option<Calibration>) {
+        self.calibration = saved.unwrap_or_default();
+        self.using_saved = saved.is_some();
+        self.centered = saved.is_some();
+        self.history.clear();
+        self.lean = Default::default();
         self.smooth = [0.; 2];
         self.recovery = None;
     }
 
+    pub fn centering(&self) -> bool {
+        !self.centered
+    }
+
     pub fn recenter(&mut self) {
-        if let Some(center) = self
-            .history
-            .front()
-            .and_then(|(at, _)| self.sample_since(*at))
-        {
-            self.lean.recenter();
-            self.calibration.center = center;
-            self.centered = true;
-            self.smooth = [0.; 2];
-            self.recovery = None;
+        self.try_center(false);
+    }
+
+    pub fn stable_center(&self) -> Option<[f64; 2]> {
+        // Use distinct camera samples. Reject a sweep even if its midpoint
+        // looks straight ahead. Never move the reference during recovery.
+        const N: usize = 12;
+        if !self.face_in_view() || self.history.len() < N {
+            return None;
         }
+        let mut center = [0.; 2];
+        for (axis, value) in center.iter_mut().enumerate() {
+            let mut a: [f64; N] =
+                std::array::from_fn(|i| self.history[self.history.len() - N + i].1[axis]);
+            let drift = (a[..4].iter().sum::<f64>() - a[N - 4..].iter().sum::<f64>()).abs() / 4.;
+            a.sort_unstable_by(f64::total_cmp);
+            if drift > 0.035 || a[N - 2] - a[1] > 0.10 {
+                return None;
+            }
+            *value = (a[N / 2 - 1] + a[N / 2]) * 0.5;
+        }
+        Some(center)
+    }
+
+    fn try_center(&mut self, automatic: bool) {
+        let Some(center) = self.stable_center() else {
+            return;
+        };
+        // Avoid centering on a mirror glance. Manual centering also works
+        // with a tracker mounted well off to one side.
+        if automatic && center[0].abs() > 0.32 {
+            return;
+        }
+        self.lean.recenter();
+        self.calibration.center = center;
+        self.centered = true;
+        self.smooth = [0.; 2];
+        self.recovery = None;
     }
 
     pub fn poll(&mut self) -> io::Result<Option<[f64; 2]>> {
@@ -174,13 +210,15 @@ impl Capture {
                 while self.history.len() > 14 {
                     self.history.pop_front();
                 }
+            } else if !self.centered {
+                self.history.clear();
             }
         }
         self.lean.update(now, dt);
         self.history
             .retain(|(at, _)| at.elapsed() < Duration::from_millis(550));
         if !self.centered {
-            self.recenter();
+            self.try_center(true);
         }
         if !self.centered {
             return Ok(None);
@@ -288,11 +326,68 @@ mod tests {
         c.poll().unwrap()
     }
     #[test]
+    fn auto_center_rejects_turns_then_stays_fixed_through_glances_and_loss() {
+        let mut c = Capture::new(None);
+        for i in 0..28 {
+            assert_eq!(frame(&mut c, Some([i as f64 * 0.02, 0.48])), None);
+        }
+        for _ in 0..20 {
+            assert_eq!(frame(&mut c, Some([0.54, 0.48])), None);
+        }
+        frame(&mut c, None);
+        for _ in 0..11 {
+            assert_eq!(frame(&mut c, Some([-0.03, 0.48])), None);
+        }
+        assert_eq!(frame(&mut c, Some([-0.03, 0.48])), Some([0.; 2]));
+        for sign in [-1., 1.] {
+            for _ in 0..240 {
+                frame(&mut c, Some([-0.03 + sign * 0.35, 0.48]));
+            }
+            assert!(c.smooth[0] * sign > 0.95);
+            for (t, _) in &mut c.history {
+                *t -= Duration::from_secs(1);
+            }
+            assert_eq!(frame(&mut c, None), None);
+            assert_eq!(c.calibration.center, [-0.03, 0.48]);
+        }
+    }
+
+    #[test]
+    fn switching_to_automatic_drops_saved_asymmetry_and_cross_axis_correction() {
+        let saved = Calibration::fit(
+            [0.4, 0.6],
+            [
+                [0., 0.],
+                [-0.3, -0.05],
+                [0.45, -0.08],
+                [0.06, 0.2],
+                [-0.03, -0.13],
+            ],
+        )
+        .unwrap();
+        let mut c = Capture::new(Some(saved));
+        c.select(None);
+        assert!(c.centering());
+        for _ in 0..12 {
+            frame(&mut c, Some([0.02, 0.48]));
+        }
+        for pitch in [-0.12, 0., 0.12] {
+            let at = |yaw| c.calibration.tracking_map([0.02 + yaw, 0.48 + pitch]);
+            assert!((at(-0.2)[0] + at(0.2)[0]).abs() < 1e-10);
+            assert!((at(0.2)[0] - 0.2 / 0.35).abs() < 1e-10);
+            assert_eq!(at(0.2)[1], at(-0.2)[1]);
+        }
+        c.select(Some(saved));
+        assert_eq!(c.calibration, saved);
+        assert!(!c.centering());
+    }
+
+    #[test]
     fn lost_face_cannot_calibrate_and_returns_to_neutral() {
         let mut c = Capture::new(None);
         let start = Instant::now();
         assert_eq!(frame(&mut c, None), None);
-        for _ in 0..10 {
+        for _ in 0..12 {
             frame(&mut c, Some([0.; 2]));
         }
         assert_eq!(c.sample_since(start), Some([0.; 2]));
