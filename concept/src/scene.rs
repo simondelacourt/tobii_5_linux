@@ -8,7 +8,13 @@ fn line(c: &Context, x: f64, y: f64, xx: f64, yy: f64) {
     c.stroke().unwrap();
 }
 
-pub fn draw(c: &Context, w: i32, h: i32, Pose { yaw, pitch }: Pose) {
+pub fn draw(
+    c: &Context,
+    w: i32,
+    h: i32,
+    Pose { yaw, pitch }: Pose,
+    extra: Option<(f32, [f32; 3])>,
+) {
     let scale = (h as f64 / 288.).min(w as f64 / 560.).min(1.);
     c.translate(w as f64 / 2., h as f64 / 2.);
     c.scale(scale, scale);
@@ -78,11 +84,22 @@ pub fn draw(c: &Context, w: i32, h: i32, Pose { yaw, pitch }: Pose) {
     // Revolve a head profile, rotating each surface point before projection.
     let (sy, cy) = yaw.to_radians().sin_cos();
     let (sp, cp) = pitch.to_radians().sin_cos();
+    let (roll, [x, y, z]) = extra.unwrap_or_default();
+    let (sr, cr) = f64::from(roll).to_radians().sin_cos();
+    let zoom = (600. / (600. + f64::from(z))).clamp(0.8, 1.14);
+    let tx = (f64::from(x) * 0.35).clamp(-24., 24.);
+    let ty = (-f64::from(y) * 0.35).clamp(-24., 24.);
     let project = |a: f64, r: f64, b: f64| {
         let u = a.sin() * r;
         let z = a.cos() * r * 1.1;
         let depth = z * cy - u * sy;
-        (u * cy + z * sy, b * cp - depth * sp, depth * cp + b * sp)
+        let px = u * cy + z * sy;
+        let py = b * cp - depth * sp;
+        (
+            tx + zoom * (px * cr - py * sr),
+            ty + zoom * (px * sr + py * cr),
+            depth * cp + b * sp,
+        )
     };
     let rings = [
         (-87., 0.),
@@ -162,6 +179,7 @@ fn ring_tracks_both_axes_and_has_no_neutral_direction() {
             560,
             288,
             Pose { yaw, pitch },
+            None,
         );
         let stride = surface.stride() as usize;
         let pixels = surface.data().unwrap();

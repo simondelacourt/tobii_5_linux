@@ -5,6 +5,38 @@ use ort::{session::Session, value::Tensor};
 use std::io::{self, Error};
 
 const SIDE: usize = 192;
+#[derive(Clone, Copy, Debug)]
+pub struct HeadPose {
+    pub angles: [f64; 2],
+    pub spatial: Option<Spatial>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Spatial {
+    pub roll: f64,
+    // Projected template origin in sensor pixels, relative to image center.
+    pub origin: [f64; 2],
+    pub pixels_per_mm: f64,
+}
+
+impl Spatial {
+    /// Relative to a seated reference. The monocular distance scale assumes
+    /// a nominal 600 mm neutral depth, not a measured camera focal length.
+    pub fn relative_to(self, reference: Self) -> [f64; 4] {
+        let ratio = reference.pixels_per_mm / self.pixels_per_mm;
+        let delta = |i: usize| {
+            self.origin[i] / self.pixels_per_mm - reference.origin[i] / reference.pixels_per_mm
+        };
+        let roll = self.roll - reference.roll;
+        [
+            roll.sin().atan2(roll.cos()).to_degrees(),
+            delta(0),
+            -delta(1),
+            600. * (ratio - 1.),
+        ]
+    }
+}
+
 pub struct Tracker {
     detector: Detector,
     mesh: Session,
@@ -29,6 +61,10 @@ impl Tracker {
 
     /// Camera-relative yaw and pitch in radians. A failed fit is a missed frame.
     pub fn direction(&mut self, frame: &Image) -> io::Result<Option<[f64; 2]>> {
+        Ok(self.pose(frame)?.map(|pose| pose.angles))
+    }
+
+    pub fn pose(&mut self, frame: &Image) -> io::Result<Option<HeadPose>> {
         let detected = self
             .detector
             .detect(frame)?
@@ -41,7 +77,7 @@ impl Tracker {
         result
     }
 
-    fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<[f64; 2]>> {
+    fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<HeadPose>> {
         let pixels = resample(frame, region);
         let input = Tensor::from_array(([1, 3, SIDE, SIDE], pixels)).map_err(Error::other)?;
         let results = self.mesh.run(ort::inputs![input]).map_err(Error::other)?;
@@ -53,7 +89,12 @@ impl Tracker {
             .map_err(Error::other)?;
         // Presence is a logit. Require at least 90% confidence.
         let result = if score[0] >= 2.2 {
-            orientation(xyz)
+            let [x, y, side] = region;
+            let offset = [
+                x as f64 - frame.width as f64 / 2.,
+                y as f64 - frame.height as f64 / 2.,
+            ];
+            estimate(xyz, offset, side as f64 / SIDE as f64)
         } else {
             None
         };
@@ -68,11 +109,11 @@ struct FaceRegion {
 }
 
 impl FaceRegion {
-    fn track(
+    fn track<T>(
         &mut self,
         detected: Option<[f32; 3]>,
-        mut fit: impl FnMut([f32; 3]) -> io::Result<Option<[f64; 2]>>,
-    ) -> io::Result<Option<[f64; 2]>> {
+        mut fit: impl FnMut([f32; 3]) -> io::Result<Option<T>>,
+    ) -> io::Result<Option<T>> {
         if let Some(mut region) = detected {
             if let Some(old) = self.last_good {
                 let distance = (region[0] - old[0]).hypot(region[1] - old[1]);
@@ -199,7 +240,7 @@ const REFERENCE: &[(usize, [f64; 3])] = &[
     (251, [7.08796, -5.434801, -0.09962]),
 ];
 
-fn orientation(xyz: &[f32]) -> Option<[f64; 2]> {
+fn estimate(xyz: &[f32], offset: [f64; 2], sensor_scale: f64) -> Option<HeadPose> {
     if xyz.len() != 468 * 3 {
         return None;
     }
@@ -212,8 +253,15 @@ fn orientation(xyz: &[f32]) -> Option<[f64; 2]> {
         }
     }
     let mut cov = [[0.; 3]; 3];
+    let mut image_mean = [0.; 2];
+    let (mut xx, mut yy) = (0., 0.);
     let (mut yz, mut zz) = (0., 0.);
     for &(k, p) in REFERENCE {
+        xx += (p[0] - mean[0]).powi(2);
+        yy += (p[1] - mean[1]).powi(2);
+        for i in 0..2 {
+            image_mean[i] += xyz[k * 3 + i] as f64 / REFERENCE.len() as f64;
+        }
         yz += (p[1] - mean[1]) * (p[2] - mean[2]);
         zz += (p[2] - mean[2]).powi(2);
         for i in 0..3 {
@@ -231,7 +279,33 @@ fn orientation(xyz: &[f32]) -> Option<[f64; 2]> {
     let (x, y, z) = (b * f - c * e, c * d - a * f, a * e - b * d);
     let yaw = x.atan2(z);
     let pitch = y.atan2(x.hypot(z));
-    (z > 0. && yaw.abs() < 1.35 && pitch.abs() < 1.35).then_some([yaw, pitch])
+    if !(z > 0. && yaw.abs() < 1.35 && pitch.abs() < 1.35) {
+        return None;
+    }
+    // Fit a weak-perspective similarity transform. Use the 3D basis lengths
+    // rather than the apparent eye separation, which shrinks during yaw.
+    let norm = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
+    let scale = (norm(right) / xx + norm(down) / (yy - yz * yz / zz)) * 0.5;
+    let normal = [x, y, z];
+    let origin = std::array::from_fn(|i| {
+        let shift = mean[0] * right[i] / norm(right)
+            + mean[1] * down[i] / norm(down)
+            + mean[2] * normal[i] / norm(normal);
+        offset[i] + sensor_scale * (image_mean[i] - scale * shift - SIDE as f64 * 0.5)
+    });
+    // The MediaPipe reference template uses centimetres.
+    let pixels_per_mm = scale * sensor_scale / 10.;
+    let spatial =
+        (pixels_per_mm.is_finite() && pixels_per_mm > 0.01 && origin.iter().all(|v| v.is_finite()))
+            .then_some(Spatial {
+                roll: b.atan2(a),
+                origin,
+                pixels_per_mm,
+            });
+    Some(HeadPose {
+        angles: [yaw, pitch],
+        spatial,
+    })
 }
 
 #[test]
@@ -256,11 +330,14 @@ fn reacquires_a_tilted_face_in_the_last_region_without_holding_stale_poses() {
         );
     }
     for _ in 0..4 {
-        assert_eq!(tracking.track(None, |_| Ok(None)).unwrap(), None);
+        assert_eq!(
+            tracking.track::<[f64; 2]>(None, |_| Ok(None)).unwrap(),
+            None
+        );
     }
     assert_eq!(
         tracking
-            .track(None, |_| panic!("expired region must not be used"))
+            .track::<[f64; 2]>(None, |_| panic!("expired region must not be used"))
             .unwrap(),
         None
     );
@@ -283,10 +360,38 @@ fn separates_turns_and_nods_at_different_scales() {
                 xyz[k * 3 + i] = (v[i] * scale + 90.) as f32;
             }
         }
-        let [h, v] = orientation(&xyz).unwrap();
+        let pose = estimate(&xyz, [6., 6.], 1.).unwrap();
+        let [h, v] = pose.angles;
+        let spatial = pose.spatial.unwrap();
+        assert!(spatial.origin.iter().all(|v| v.abs() < 1e-4));
+        assert!((spatial.pixels_per_mm - scale / 10.).abs() < 1e-5);
         assert!((h - yaw).abs() < 1e-5 && (v - pitch).abs() < 1e-5);
     }
-    assert!(orientation(&[0.; 468 * 3]).is_none());
+    assert!(estimate(&[0.; 468 * 3], [0.; 2], 1.).is_none());
+}
+
+#[test]
+fn separates_roll_lean_and_distance_from_crop_changes() {
+    let pose = |angle: f64, scale: f64, origin: [f64; 2], crop: [f64; 2], resize: f64| {
+        let mut xyz = vec![0.; 468 * 3];
+        let (s, c) = angle.sin_cos();
+        for &(k, [x, y, z]) in REFERENCE {
+            for (i, p) in [c * x - s * y, s * x + c * y, z].into_iter().enumerate() {
+                let offset = if i < 2 { origin[i] - crop[i] } else { 0. };
+                xyz[3 * k + i] = (96. + (p * scale + offset) / resize) as f32;
+            }
+        }
+        estimate(&xyz, crop, resize).unwrap().spatial.unwrap()
+    };
+    let center = pose(0., 3., [0.; 2], [0.; 2], 1.);
+    let moved = pose(15f64.to_radians(), 3.6, [18., -9.], [8., -13.], 1.3);
+    for (got, want) in moved
+        .relative_to(center)
+        .into_iter()
+        .zip([15., 50., 25., -100.])
+    {
+        assert!((got - want).abs() < 0.001, "{got} != {want}");
+    }
 }
 
 #[test]

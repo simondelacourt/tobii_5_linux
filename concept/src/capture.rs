@@ -8,12 +8,20 @@ use std::{
 };
 
 struct Observation {
+    spatial: Option<head_camera::Spatial>,
     at: Instant,
     signal: Option<[f64; 2]>,
     image: Image,
 }
 
+struct Recovery {
+    origin: [f64; 2],
+    filtered: [f64; 2],
+    elapsed: f64,
+}
+
 pub struct Capture {
+    pub lean: crate::spatial::Lean,
     inbox: Arc<Mutex<Option<io::Result<Observation>>>>,
     pub image: Option<Image>,
     history: VecDeque<(Instant, [f64; 2])>,
@@ -21,6 +29,7 @@ pub struct Capture {
     centered: bool,
     face_visible: bool,
     smooth: [f64; 2],
+    recovery: Option<Recovery>,
     last_tick: Instant,
 }
 
@@ -39,9 +48,16 @@ impl Capture {
                         let mut image = camera.next_image()?;
                         let at = Instant::now();
                         image.enhance();
-                        let signal = model.direction(&image)?;
+                        let pose = model.pose(&image)?;
+                        let signal = pose.map(|p| p.angles);
+                        let spatial = pose.and_then(|p| p.spatial);
                         if let Some(inbox) = worker.upgrade() {
-                            *inbox.lock().unwrap() = Some(Ok(Observation { at, signal, image }));
+                            *inbox.lock().unwrap() = Some(Ok(Observation {
+                                at,
+                                signal,
+                                image,
+                                spatial,
+                            }));
                         }
                     }
                     Ok(())
@@ -67,6 +83,7 @@ impl Capture {
 
     fn new(saved: Option<Calibration>) -> Self {
         Self {
+            lean: Default::default(),
             face_visible: false,
             inbox: Arc::new(Mutex::new(None)),
             image: None,
@@ -74,17 +91,21 @@ impl Capture {
             calibration: saved.unwrap_or_default(),
             centered: saved.is_some(),
             smooth: [0.; 2],
+            recovery: None,
             last_tick: Instant::now(),
         }
     }
 
+    pub fn face_in_view(&self) -> bool {
+        self.face_visible
+            && self
+                .history
+                .back()
+                .is_some_and(|(stamp, _)| stamp.elapsed() <= Duration::from_millis(120))
+    }
+
     pub fn sample_since(&self, since: Instant) -> Option<[f64; 2]> {
-        let &(last, _) = self.history.back()?;
-        if !self.face_visible
-            || self.history.front()?.0 < since
-            || last.elapsed() > Duration::from_millis(120)
-            || self.history.len() < 10
-        {
+        if !self.face_in_view() || self.history.front()?.0 < since || self.history.len() < 10 {
             return None;
         }
         let mut avg = [0.; 2];
@@ -104,6 +125,7 @@ impl Capture {
         self.calibration = calibration;
         self.centered = true;
         self.smooth = [0.; 2];
+        self.recovery = None;
     }
 
     pub fn recenter(&mut self) {
@@ -112,9 +134,11 @@ impl Capture {
             .front()
             .and_then(|(at, _)| self.sample_since(*at))
         {
+            self.lean.recenter();
             self.calibration.center = center;
             self.centered = true;
             self.smooth = [0.; 2];
+            self.recovery = None;
         }
     }
 
@@ -124,9 +148,23 @@ impl Capture {
         self.last_tick = now;
         if let Some(frame) = self.inbox.lock().unwrap().take() {
             let frame = frame?;
+            if let Some(point) = frame.spatial {
+                self.lean.observe(frame.at, point);
+            }
             self.image = Some(frame.image);
             self.face_visible = frame.signal.is_some();
             if let Some(signal) = frame.signal {
+                if self.centered
+                    && self.history.back().is_none_or(|(at, _)| {
+                        frame.at.duration_since(*at) > Duration::from_millis(140)
+                    })
+                {
+                    self.recovery = Some(Recovery {
+                        origin: self.smooth,
+                        filtered: self.smooth,
+                        elapsed: 0.,
+                    });
+                }
                 if self.history.back().is_some_and(|(at, _)| {
                     frame.at.duration_since(*at) > Duration::from_millis(120)
                 }) {
@@ -138,6 +176,7 @@ impl Capture {
                 }
             }
         }
+        self.lean.update(now, dt);
         self.history
             .retain(|(at, _)| at.elapsed() < Duration::from_millis(550));
         if !self.centered {
@@ -148,6 +187,7 @@ impl Capture {
         }
         let Some(&(stamp, _)) = self.history.back() else {
             self.smooth = [0.; 2];
+            self.recovery = None;
             return Ok(None);
         };
         let lost = stamp.elapsed() > Duration::from_millis(140);
@@ -159,15 +199,49 @@ impl Capture {
                 .history
                 .iter()
                 .rev()
-                .take(3)
-                .map(|(_, raw)| self.calibration.map(*raw));
+                .take(7)
+                .map(|(_, raw)| self.calibration.tracking_map(*raw));
             let (Some(a), Some(b), Some(c)) = (recent.next(), recent.next(), recent.next()) else {
                 return Ok(Some(self.smooth));
             };
-            std::array::from_fn(|i| median(a[i], b[i], c[i]))
+            let yaw = median(a[0], b[0], c[0]);
+            let pitch = median(a[1], b[1], c[1]);
+            // At rest pitch is noisier. Average the middle five estimates,
+            // switching smoothly to the recent median for deliberate nods.
+            let pitch = match (recent.next(), recent.next(), recent.next(), recent.next()) {
+                (Some(d), Some(e), Some(f), Some(g)) => {
+                    let mut values = [a[1], b[1], c[1], d[1], e[1], f[1], g[1]];
+                    values.sort_unstable_by(f64::total_cmp);
+                    let steady = values[1..6].iter().sum::<f64>() / 5.;
+                    let change = (pitch - median(e[1], f[1], g[1])).abs();
+                    let t = ((change - 0.18) / 0.24).clamp(0., 1.);
+                    steady + t * t * (3. - 2. * t) * (pitch - steady)
+                }
+                _ => pitch,
+            };
+            [yaw, pitch]
         };
-        for (value, t) in self.smooth.iter_mut().zip(target) {
-            *value = follow(*value, t, dt, lost);
+        // Blend from the last displayed position after the median has
+        // three fresh frames. Brief blinks never enter this path.
+        if lost {
+            self.recovery = None;
+        }
+        if let Some(recovery) = &mut self.recovery {
+            recovery.elapsed += dt;
+            let t = (recovery.elapsed / 0.32).min(1.);
+            let weight = t * t * (3. - 2. * t);
+            for (i, value) in recovery.filtered.iter_mut().enumerate() {
+                *value = follow(*value, target[i], dt, false);
+                let start = recovery.origin[i];
+                self.smooth[i] = start + weight * (*value - start);
+            }
+            if t >= 1. {
+                self.recovery = None;
+            }
+        } else {
+            for (value, t) in self.smooth.iter_mut().zip(target) {
+                *value = follow(*value, t, dt, lost);
+            }
         }
         Ok(Some(self.smooth))
     }
@@ -185,7 +259,9 @@ fn follow(current: f64, target: f64, dt: f64, lost: bool) -> f64 {
         (delta, 0.09)
     } else {
         let travel = (delta.abs() - 0.018).max(0.);
-        let tau = 0.025 + 0.22 / (1. + (travel / 0.11).powi(5));
+        // Reduce lag progressively as movement builds. A steep transition
+        // here makes small turns stick and then catch up in a rush.
+        let tau = 0.022 + 0.32 / (1. + (travel / 0.06).powi(3));
         (travel.copysign(delta), tau)
     };
     current + step * (1. - (-dt / tau).exp())
@@ -203,7 +279,12 @@ mod tests {
             stride: 1,
             pixels: vec![0],
         };
-        *c.inbox.lock().unwrap() = Some(Ok(Observation { at, signal, image }));
+        *c.inbox.lock().unwrap() = Some(Ok(Observation {
+            at,
+            signal,
+            image,
+            spatial: None,
+        }));
         c.poll().unwrap()
     }
     #[test]
@@ -244,11 +325,68 @@ mod tests {
     }
 
     #[test]
+    fn reacquisition_eases_in_even_without_output_smoothing() {
+        let mut c = Capture::new(Some(Calibration::default()));
+        let mut last = 0.;
+        for _ in 0..28 {
+            let yaw = frame(&mut c, Some([0.35, 0.])).unwrap()[0];
+            assert!(yaw >= last && yaw - last < 0.1);
+            last = yaw;
+        }
+        assert!(last > 0.95);
+        assert!(c.recovery.is_none());
+        assert!(frame(&mut c, None).unwrap()[0] > 0.95);
+    }
+
+    #[test]
+    fn second_dropout_decays_from_the_displayed_angle() {
+        let mut c = Capture::new(Some(Calibration::default()));
+        for _ in 0..7 {
+            frame(&mut c, Some([0.35, 0.]));
+        }
+        let displayed = c.smooth[0];
+        assert!(displayed > 0. && displayed < 0.3);
+        for (t, _) in &mut c.history {
+            *t -= Duration::from_millis(170);
+        }
+        let decayed = frame(&mut c, None).unwrap()[0];
+        assert!(decayed > 0. && decayed < displayed);
+        assert_eq!(frame(&mut c, Some([-0.35, 0.])).unwrap()[0], decayed);
+    }
+
+    #[test]
     fn rejects_one_frame_spikes_on_both_axes() {
         let mut c = Capture::new(Some(Calibration::default()));
         for value in [0., 0., 0., 1., 0., 0., -1., 0., 0.] {
             assert_eq!(frame(&mut c, Some([value, -value])), Some([0.; 2]));
         }
+    }
+
+    #[test]
+    fn pitch_settles_with_alternating_noise_and_still_follows_a_nod() {
+        let mut c = Capture::new(Some(Calibration::default()));
+        let mut peak = 0.0_f64;
+        for i in 0..96 {
+            let pitch = [0.045, 0.038, -0.042, -0.04, 0.015, -0.016][i % 6];
+            let y = frame(&mut c, Some([0., pitch])).unwrap()[1];
+            if i >= 32 {
+                peak = peak.max(y.abs());
+            }
+        }
+        assert!(peak < 0.035, "pitch peak {peak}");
+        for _ in 0..6 {
+            frame(&mut c, Some([0., -0.24]));
+        }
+        assert!(c.smooth[1] < -0.85);
+    }
+
+    #[test]
+    fn follows_a_small_sustained_turn_without_waiting_for_a_large_error() {
+        let mut current = 0.;
+        for _ in 0..6 {
+            current = follow(current, 0.12, 0.016, false);
+        }
+        assert!((0.05..0.12).contains(&current), "travel {current}");
     }
 
     #[test]

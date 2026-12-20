@@ -245,9 +245,23 @@ impl Drop for PoseRegistration {
 }
 
 // A client can open a replacement pose channel before closing the old one.
-// Keep one socket owner and publish both axes as a single atomic snapshot.
+// Keep one socket owner and publish coherent poses to all callback threads.
 static CLIENTS: AtomicU32 = AtomicU32::new(0);
-static ANGLES: AtomicU64 = AtomicU64::new(0);
+// Single writer. An odd revision means a write is in progress.
+static REVISION: AtomicU32 = AtomicU32::new(0);
+static AXES: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+fn snapshot() -> [f32; 6] {
+    loop {
+        let before = REVISION.load(Ordering::SeqCst);
+        let axes = AXES
+            .each_ref()
+            .map(|axis| f32::from_bits(axis.load(Ordering::SeqCst)));
+        if before & 1 == 0 && before == REVISION.load(Ordering::SeqCst) {
+            return axes;
+        }
+        core::hint::spin_loop();
+    }
+}
 extern "system" fn receive(_: usize) -> u32 {
     let mut input = None;
     loop {
@@ -260,10 +274,13 @@ extern "system" fn receive(_: usize) -> u32 {
             input = None;
             None
         };
-        let bits = pose.map_or(0, |p| {
-            ((p.yaw.to_bits() as u64) << 32) | p.pitch.to_bits() as u64
-        });
-        ANGLES.store(bits, Ordering::Release);
+        let p = pose.unwrap_or_default();
+        let [x, y, z] = p.position;
+        REVISION.fetch_add(1, Ordering::SeqCst);
+        for (axis, value) in AXES.iter().zip([p.yaw, p.pitch, p.roll, x, y, z]) {
+            axis.store(value.to_bits(), Ordering::SeqCst);
+        }
+        REVISION.fetch_add(1, Ordering::SeqCst);
         unsafe { Sleep(if input.is_some() { 4 } else { 25 }) }
     }
 }
@@ -325,21 +342,13 @@ extern "system" fn session(handle: usize) -> u32 {
                 unsafe { Sleep(16) };
                 continue;
             }
-            let bits = ANGLES.load(Ordering::Acquire);
-            let yaw = f32::from_bits((bits >> 32) as u32);
-            let pitch = f32::from_bits(bits as u32);
+            let axes = snapshot();
             let mut out = [0; 512];
-            let frame = sesp::pose(
-                &mut out,
-                seq,
-                unsafe { GetTickCount64() } * 1000,
-                yaw,
-                pitch,
-            );
+            let frame = sesp::pose(&mut out, seq, unsafe { GetTickCount64() } * 1000, axes);
             if !client.write(frame) {
                 break;
             }
-            if !reported_motion && (yaw != 0. || pitch != 0.) {
+            if !reported_motion && axes != [0.; 6] {
                 event(b"moving pose written to callback\n");
                 reported_motion = true;
             }
@@ -511,9 +520,14 @@ fn check() -> Option<u32> {
         }
         let pitch = f32::from_le_bytes(frame.get(56..60)?.try_into().ok()?);
         let yaw = f32::from_le_bytes(frame.get(60..64)?.try_into().ok()?);
-        if (yaw - 30f32.to_radians()).abs() < 1e-5 && (pitch + 15f32.to_radians()).abs() < 1e-5 {
+        let extras =
+            [44, 48, 52, 64].map(|at| f32::from_le_bytes(frame[at..at + 4].try_into().unwrap()));
+        if extras == [25., -35., 560., 12f32.to_radians()]
+            && (yaw - 30f32.to_radians()).abs() < 1e-5
+            && (pitch + 15f32.to_radians()).abs() < 1e-5
+        {
             moved = true;
-        } else if moved && yaw == 0. && pitch == 0. {
+        } else if moved && yaw == 0. && pitch == 0. && extras == [0., 0., 600., 0.] {
             let len = sesp::reply(&mut out, 123, 4, [0, 0])?.len();
             out[28] = 6;
             if !command.write(&out[..len]) || sesp::decode(command_reply.read(&mut buf)?)?.2 != 7 {

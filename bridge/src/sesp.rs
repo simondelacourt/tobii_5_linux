@@ -26,8 +26,10 @@ fn field(data: &[u8], object: usize, index: usize, width: usize) -> Option<usize
     let len = half(data, vtable)?;
     let object_len = half(data, vtable + 2)?;
     let slot = 4 + 2 * index;
-    if object < 4 || vtable.checked_add(len)? > data.len()
-        || object.checked_add(object_len)? > data.len() || slot + 2 > len
+    if object < 4
+        || vtable.checked_add(len)? > data.len()
+        || object.checked_add(object_len)? > data.len()
+        || slot + 2 > len
     {
         return None;
     }
@@ -165,13 +167,21 @@ pub fn reply(out: &mut [u8; 512], seq: u32, request: u8, screen: [u32; 2]) -> Op
     }
 }
 
-pub fn pose(out: &mut [u8; 512], seq: u32, micros: u64, yaw: f32, pitch: f32) -> &[u8] {
+pub fn pose(
+    out: &mut [u8; 512],
+    seq: u32,
+    micros: u64,
+    [yaw, pitch, roll, x, y, z]: [f32; 6],
+) -> &[u8] {
     encode(out, seq, 8, |p| {
         put(p, 24, (micros >> 32) as u32);
         put(p, 28, micros as u32);
-        put(p, 40, 600f32.to_bits());
+        put(p, 32, x.to_bits());
+        put(p, 36, y.to_bits());
+        put(p, 40, (600. + z).to_bits());
         put(p, 44, pitch.to_radians().to_bits());
         put(p, 48, yaw.to_radians().to_bits());
+        put(p, 52, roll.to_radians().to_bits());
         for at in [56, 60, 64, 68] {
             put(p, at, 1)
         }

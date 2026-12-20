@@ -6,7 +6,13 @@ Run `cargo run --locked --manifest-path concept/Cargo.toml` from the repository 
 
 The camera and game output start off. Choose **Use tracker** to see your live head movements. **Stop tracker** releases the tracker and stops output.
 
-**Response curve** softens small movements while preserving the full calibrated turn. **Smoothing** reduces shake by easing into each turn. The default 45% reaches 90% of a step in about 175 ms after input processing. Set both to 0% for the previous response. Use **Save as…** to keep your settings.
+Start with **Default profile** and calibrate before changing the sliders. Park in a game and try one comfortable turn, then hold still.
+
+- If the view goes too far, reduce **Left / right** or **Up / down**. With the infrared tracker, Native Tobii scales horizontal sensitivity to leave room for the game's own multiplier. At 60%, a full calibrated turn sends about 33° yaw in Native Tobii and 69° in TrackIR. The final in-game angle depends on game settings. Pitch uses the same range in both modes.
+- If the view reaches the right spot too quickly, increase **Smoothing**. It reduces shake and limits turn speed for the infrared tracker. At 45%, a step from center to the maximum output angle takes at least 360 ms. Zero disables both output filters. Face recovery still eases in.
+- If small glances move the view too much, increase **Response curve**. It keeps full calibrated reach. Native Tobii applies half the curve strength to horizontal camera movement so the game can apply its own response.
+
+Use **Save as…** to keep your settings. Existing slider values are preserved. The new Native Tobii yaw response also applies to saved profiles. External UDP input keeps its previous mapping and smoothing.
 
 **Recenter** sets the current live direction as neutral.
 
@@ -15,17 +21,26 @@ The camera and game output start off. Choose **Use tracker** to see your live he
 Live tracking requires libusb, permission to access USB device 2104:0313 and Linux ONNX Runtime with API 24 (tested with 1.26). Set `ORT_DYLIB_PATH` if the loader cannot find `libonnxruntime.so.1`. Close other tracker apps first.
 
 1. Move the app to the display above the bar. Face forward as you choose **Use tracker**. Hold still while the tracker centers. **Show IR** displays the enhanced image locally. The app keeps frames in memory.
-2. Select **Calibrate**. Drag the lines to the two marks on the bar. The midpoint shows horizontal offset as a percentage of the screen width. Select **Continue**.
-3. Turn your head toward each dot, hold still for a second and press Space. The five measurements set neutral, direction and range for yaw and pitch. Escape cancels. The marks are visual guides. They cannot establish the camera tilt or distance.
-4. Verify turns in the preview. **Recenter** changes neutral for this session. Repeat calibration after moving the bar or switching displays. One calibration is shared across profiles and displays in `$XDG_CONFIG_HOME/head-tracking-concept/placement-mesh.ini`.
+2. Select **Calibrate**. Drag the lines to the two marks on the bar. The midpoint shows horizontal offset as a percentage of the screen width. Select **Continue** to save the alignment immediately. Headway restores these marks even if you cancel the remaining steps.
+3. Turn your head comfortably toward each dot. When the dot fills in green and the prompt says **Ready**, press and release Space. For the upper dot, lift your chin only slightly. If the tracker loses sight of your face, lower your chin a little and wait for the dot to fill again. Keep the dot in sight. Short, steady nods count. Near center, equal upward and downward movements have equal sensitivity. For very short calibrations, reaching full pitch may take a larger nod than the one used during calibration. Headway limits how much it amplifies them and compensates for a consistent chin dip on turns. The five measurements set neutral and individual ranges for left, right, up and down. Earlier calibrations keep symmetric ranges until you recalibrate. Escape cancels. The marks are visual guides. They cannot establish the camera tilt or distance.
+4. Use **Back** to redo the previous point during capture. After the fifth point, review the result. If the measurements disagree, Headway suggests a point to repeat. Choose any point and select **Retake** to replace only that measurement. Select **Save calibration** when ready. If the range check fails, you can instead select **Save center only** to keep your previous ranges or use the defaults on first setup. Escape or **Cancel** keeps your last saved head center and movement ranges.
+5. Verify turns in the preview. **Recenter** changes neutral for this session. Repeat calibration after moving the bar or switching displays. One calibration is shared across profiles and displays in `$XDG_CONFIG_HOME/head-tracking-concept/placement-mesh.ini`.
 
-The 3D estimator ignores the old five-point detector’s `placement.ini` file. Repeat **Calibrate** once for the new model. A failed calibration leaves saved settings intact.
+The 3D estimator ignores the old five-point detector’s `placement.ini` file. Repeat **Calibrate** once for the new model. Rejected measurements do not overwrite saved movement ranges.
 
 For an external source, explicitly set `HEAD_MOTION_INPUT_PORT` to a free localhost UDP port. The optional input accepts six little-endian doubles with yaw and pitch in degrees at positions four and five.
 
 ## Game output
 
-Choose **TrackIR** or **Native Tobii (experimental)** under **Game output**. Headway remembers the selection. Switching modes stops the current output. Select **Start output** to start the newly selected mode.
+Under **Game output**, open the current mode and choose **TrackIR** or **Native Tobii (experimental)**. Headway remembers the selection. The selector is locked while sending or paused. To switch, resume if paused, select **Stop output**, choose the new mode and select **Start output**.
+
+### Head position and roll
+
+Enable **Head position and roll** to try leaning sideways, lifting your head, moving closer to the screen and tilting your head. The option is off by default and shared across profiles. Sit normally for the first few frames, then use **Recenter** while facing forward. Check the preview and estimated millimetres before driving. The reference resets each session. External UDP input remains yaw and pitch only.
+
+The infrared camera estimates distance from changes in face size, assuming a 600 mm starting distance. The values are approximate. Small movements around center are suppressed independently for tilt (1.5°), sideways and vertical motion (5 mm), and depth (15 mm).
+
+For Native Tobii, start output before launching the game so it loads the current helper. For TrackIR, update the receiver with the game closed. Older receivers only understand yaw and pitch. In ETS2’s Eye Tracking configuration, enable head position and choose a nonzero roll strength if you want tilt. Use the game’s Reset Head binding if the cab needs centering.
 
 ### Native Tobii
 
@@ -50,7 +65,7 @@ Development Flatpaks with **Games** include a source-built receiver for 64-bit P
 
 Compatibility is experimental. The isolated test client accepts Headway's identification. A game can still reject the receiver or require an encrypted profile. The presets validate the folder and check for a clean shutdown in the simulator log. For other games, verify the game is closed yourself.
 
-- **Pause** centers output and suspends sending. Camera capture continues. The live camera uses the median of three frames to reject isolated jumps. Small fluctuations are damped independently on each axis, with faster response during turns. Brief misses hold the last turn for 140 ms, then the view eases toward neutral. At 550 ms without a face, sending suspends until tracking resumes. External UDP expires after 250 ms. Switching input, calibrating or closing stops output.
+- **Pause** centers output and suspends sending. Camera capture continues. The live camera uses the median of three frames to reject isolated jumps. For small vertical movements it averages the middle five of seven pitch readings, returning to the recent median during a deliberate nod. Small fluctuations are damped independently on each axis, with faster response during turns. Brief misses hold the last turn for 140 ms, then the view eases toward neutral. At 550 ms without a face, sending suspends until tracking resumes. After a gap longer than 140 ms, three fresh frames restart the median filter and the view blends back over 320 ms. External UDP expires after 250 ms. Switching input, calibrating or closing stops output.
 
 Use **Save as…** to create a named profile from the sliders. Custom profiles save automatically. The three presets reset at launch. The last selected profile is restored from `$XDG_CONFIG_HOME/head-tracking-concept/profiles.ini` (normally under `~/.config`).
 

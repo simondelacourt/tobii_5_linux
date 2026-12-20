@@ -19,7 +19,12 @@ mod runtime;
 struct State {
     receiver: Option<Receiver>,
     frame: u16,
-    center: (f32, f32),
+    center: [f32; 6],
+}
+
+fn axes(p: wire::Sample) -> [f32; 6] {
+    let [x, y, z] = p.position;
+    [p.yaw, p.pitch, p.roll, x, y, z]
 }
 
 struct Shared(UnsafeCell<State>);
@@ -28,7 +33,7 @@ unsafe impl Sync for Shared {}
 static STATE: Shared = Shared(UnsafeCell::new(State {
     receiver: None,
     frame: 0,
-    center: (0., 0.),
+    center: [0.; 6],
 }));
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -65,7 +70,7 @@ pub extern "system" fn NP_StopDataTransmission() -> i32 {
 pub extern "system" fn NP_ReCenter() -> i32 {
     with_state(|s| {
         if let Some(p) = s.receiver.as_mut().and_then(Receiver::poll) {
-            s.center = (p.yaw, p.pitch);
+            s.center = axes(p);
             0
         } else {
             1
@@ -86,11 +91,15 @@ pub unsafe extern "system" fn NP_GetData(out: *mut Frame) -> i32 {
         // disabled here can make a game stop polling the device permanently.
         // Keep transmission active but never replay a stale or centered offset.
         let angles = s.receiver.as_mut().map(|receiver| {
-            receiver.poll().map_or((0., 0.), |p| {
-                (
-                    (p.yaw - s.center.0).clamp(-180., 180.),
-                    (p.pitch - s.center.1).clamp(-90., 90.),
-                )
+            receiver.poll().map_or([0.; 6], |p| {
+                let mut values = axes(p);
+                for (value, center) in values.iter_mut().zip(s.center) {
+                    *value -= center;
+                }
+                values[0] = values[0].clamp(-180., 180.);
+                values[1] = values[1].clamp(-90., 90.);
+                values[2] = values[2].clamp(-180., 180.);
+                values
             })
         });
         s.frame = s.frame.wrapping_add(1);

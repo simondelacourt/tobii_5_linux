@@ -13,6 +13,9 @@
   <url type="homepage">https://github.com/simondelacourt/tobii_5_linux</url>
   <provides><binary>headway</binary></provides>
   <releases>
+    <release version="0.1.0-rc.4" date="2026-12-20" type="development">
+      <description><p>Try optional head position and roll, smoother small turns and guided calibration with individual retries.</p></description>
+    </release>
     <release version="0.1.0-rc.3" date="2026-12-18" type="development">
       <description><p>Switch between TrackIR and Native Tobii, copy a local debug log, and retry face tracking after brief detector misses.</p></description>
     </release>

@@ -107,6 +107,12 @@ fn check() -> u32 {
             }
             let matches = |(yaw, pitch): (f32, f32)| {
                 (frame.yaw * 180. / 16383. - yaw).abs() < 0.01
+                    && (frame.roll * 180. / 16383. - yaw / 2.).abs() < 0.01
+                    && frame
+                        .translation
+                        .iter()
+                        .zip([yaw, -yaw, pitch])
+                        .all(|(value, mm)| (*value * 500. / 16383. - mm).abs() < 0.01)
                     && (frame.pitch * 180. / 16383. - pitch).abs() < 0.01
             };
             if step < expected.len() && matches(expected[step]) {
@@ -121,6 +127,8 @@ fn check() -> u32 {
                             || frame.status != 0
                             || frame.yaw != 0.
                             || frame.pitch != 0.
+                            || frame.roll != 0.
+                            || frame.translation != [0.; 3]
                             || frame.checksum != frame.calculate()
                         {
                             return 5;
@@ -133,7 +141,11 @@ fn check() -> u32 {
                             return 6;
                         }
                         if frame.yaw > 1000. {
-                            if NP_ReCenter() != 0 || NP_GetData(&mut frame) != 0 || frame.yaw != 0.
+                            if NP_ReCenter() != 0
+                                || NP_GetData(&mut frame) != 0
+                                || frame.yaw != 0.
+                                || frame.roll != 0.
+                                || frame.translation != [0.; 3]
                             {
                                 return 7;
                             }

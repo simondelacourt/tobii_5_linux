@@ -16,14 +16,16 @@ const _: () = assert!(size_of::<Frame>() == 68);
 
 impl Frame {
     #[allow(dead_code)]
-    pub fn new(number: u16, angles: Option<(f32, f32)>) -> Self {
+    pub fn new(number: u16, angles: Option<[f32; 6]>) -> Self {
         let scale = 16383.0 / 180.0;
-        let (yaw, pitch) = angles.unwrap_or_default();
+        let [yaw, pitch, roll, x, y, z] = angles.unwrap_or_default();
         let mut frame = Self {
             number,
             status: u16::from(angles.is_none()),
             yaw: yaw * scale,
             pitch: pitch * scale,
+            roll: roll * scale,
+            translation: [x, y, z].map(|mm| mm.clamp(-500., 500.) * (16383. / 500.)),
             ..Self::default()
         };
         frame.checksum = frame.calculate();

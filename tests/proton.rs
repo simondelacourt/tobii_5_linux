@@ -80,7 +80,14 @@ fn isolated_proton_receiver() {
             .as_millis() as u64;
         socket
             .send_to(
-                &Sample { time, yaw, pitch }.encode(),
+                &Sample {
+                    time,
+                    yaw,
+                    pitch,
+                    roll: yaw / 2.,
+                    position: [yaw, -yaw, pitch],
+                }
+                .encode(),
                 (Ipv4Addr::LOCALHOST, PORT),
             )
             .unwrap();
@@ -153,10 +160,13 @@ fn isolated_tobii_provider() {
     let mut sender = Sender::open_on(head_motion::wire::NATIVE_PORT).unwrap();
     while child.try_wait().unwrap().is_none() && !sender.connected() {
         sender
-            .send(Pose {
-                yaw: 30.,
-                pitch: -15.,
-            })
+            .send_pose(
+                Pose {
+                    yaw: 30.,
+                    pitch: -15.,
+                },
+                Some((12., [25., -35., -40.])),
+            )
             .unwrap();
         sleep(Duration::from_millis(16));
     }

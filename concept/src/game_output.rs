@@ -12,6 +12,13 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TrackIr => "TrackIR",
+            Self::NativeTobii => "Native Tobii",
+        }
+    }
+
     pub fn log_name(self) -> &'static str {
         match self {
             Self::TrackIr => "trackir",

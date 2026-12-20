@@ -67,3 +67,9 @@ headerbar button.games {
     padding: 5px 12px;
 }
 headerbar button.games:hover { background: #47515e; }
+
+.output-choices {
+    background: #232931;
+    color: #f3f5f7;
+    padding: 10px;
+}
