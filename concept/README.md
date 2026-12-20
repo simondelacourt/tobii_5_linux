@@ -20,13 +20,19 @@ Use **Save as…** to keep your settings. Existing slider values are preserved. 
 
 Live tracking requires libusb, permission to access USB device 2104:0313 and Linux ONNX Runtime with API 24 (tested with 1.26). Set `ORT_DYLIB_PATH` if the loader cannot find `libonnxruntime.so.1`. Close other tracker apps first.
 
-1. Move the app to the display above the bar. Face forward as you choose **Use tracker**. Hold still while the tracker centers. **Show IR** displays the enhanced image locally. The app keeps frames in memory.
+Face forward and select **Use tracker**. Hold still until **Tracking** appears, then select **Start output**. Headway sets neutral once from 12 steady camera frames. Each axis uses its own angle relative to that center, with equal response to left and right turns. The center stays fixed through long glances and tracking interruptions. If the bar is far off center, hold still and use **Recenter**. **Show IR** displays the enhanced image locally. The app keeps frames in memory.
+
+### Optional guided calibration
+
+To restore your previous center and custom ranges, stop output and select **Use saved calibration**. Existing calibration files from RC4 and earlier stay on disk and start disabled. Saving a new calibration enables it. Turning the option off starts fresh automatic centering without deleting measurements or changing your sensitivity profile.
+
+1. Move the app to the display above the bar.
 2. Select **Calibrate**. Drag the lines to the two marks on the bar. The midpoint shows horizontal offset as a percentage of the screen width. Select **Continue** to save the alignment immediately. Headway restores these marks even if you cancel the remaining steps.
-3. Turn your head comfortably toward each dot. When the dot fills in green and the prompt says **Ready**, press and release Space. For the upper dot, lift your chin only slightly. If the tracker loses sight of your face, lower your chin a little and wait for the dot to fill again. Keep the dot in sight. Short, steady nods count. Near center, equal upward and downward movements have equal sensitivity. For very short calibrations, reaching full pitch may take a larger nod than the one used during calibration. Headway limits how much it amplifies them and compensates for a consistent chin dip on turns. The five measurements set neutral and individual ranges for left, right, up and down. Earlier calibrations keep symmetric ranges until you recalibrate. Escape cancels. The marks are visual guides. They cannot establish the camera tilt or distance.
+3. Turn your head comfortably toward each dot. When the dot fills in green and the prompt says **Ready**, press and release Space. For the upper dot, lift your chin only slightly. If the tracker loses sight of your face, lower your chin a little and wait for the dot to fill again. Keep the dot in sight. Short, steady nods count. Near center, equal upward and downward movements have equal sensitivity. For very short calibrations, reaching full pitch may take a larger nod than the one used during calibration. Headway limits how much it amplifies them and compensates for a consistent chin dip on turns. The five measurements set neutral and individual ranges for left, right, up and down. Escape cancels. The marks are visual guides. They cannot establish the camera tilt or distance.
 4. Use **Back** to redo the previous point during capture. After the fifth point, review the result. If the measurements disagree, Headway suggests a point to repeat. Choose any point and select **Retake** to replace only that measurement. Select **Save calibration** when ready. If the range check fails, you can instead select **Save center only** to keep your previous ranges or use the defaults on first setup. Escape or **Cancel** keeps your last saved head center and movement ranges.
 5. Verify turns in the preview. **Recenter** changes neutral for this session. Repeat calibration after moving the bar or switching displays. One calibration is shared across profiles and displays in `$XDG_CONFIG_HOME/head-tracking-concept/placement-mesh.ini`.
 
-The 3D estimator ignores the old five-point detector’s `placement.ini` file. Repeat **Calibrate** once for the new model. Rejected measurements do not overwrite saved movement ranges.
+The 3D estimator ignores the old five-point detector’s `placement.ini` file. Rejected measurements do not overwrite saved movement ranges.
 
 For an external source, explicitly set `HEAD_MOTION_INPUT_PORT` to a free localhost UDP port. The optional input accepts six little-endian doubles with yaw and pitch in degrees at positions four and five.
 
@@ -36,7 +42,7 @@ Under **Game output**, open the current mode and choose **TrackIR** or **Native 
 
 ### Head position and roll
 
-Enable **Head position and roll** to try leaning sideways, lifting your head, moving closer to the screen and tilting your head. The option is off by default and shared across profiles. Sit normally for the first few frames, then use **Recenter** while facing forward. Check the preview and estimated millimetres before driving. The reference resets each session. External UDP input remains yaw and pitch only.
+Enable **Head position and roll** to try leaning sideways, lifting your head, moving closer to the screen and tilting your head. The option is off by default and shared across profiles. Sit normally for the first few frames. Use **Recenter** if you change position. Check the preview and estimated millimetres before driving. The reference resets each session. External UDP input remains yaw and pitch only.
 
 The infrared camera estimates distance from changes in face size, assuming a 600 mm starting distance. The values are approximate. Small movements around center are suppressed independently for tilt (1.5°), sideways and vertical motion (5 mm), and depth (15 mm).
 

@@ -170,6 +170,10 @@ fn build(app: &gtk::Application) {
         window.present();
         return;
     }
+    build_window(app, Rc::new(RefCell::new(Motion::default())));
+}
+
+fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
@@ -272,7 +276,6 @@ fn build(app: &gtk::Application) {
     actions.add_css_class("actions");
     let state = text("Tracker off", "on");
     state.set_wrap(true);
-    let motion = Rc::new(RefCell::new(Motion::default()));
     motion.borrow_mut().mode = Mode::load();
     debug_log::record(format_args!(
         "session_started version={} saved_mode={}",
@@ -424,12 +427,37 @@ fn build(app: &gtk::Application) {
         "Start or stop tracking. Camera images stay in memory.",
     ));
     device.append(&tracker_input);
-    let hint = text("Calibration requires the Tobii camera.", "muted");
+    let hint = text("Calibration is optional.", "muted");
     hint.set_wrap(true);
     hint.set_max_width_chars(28);
     device.append(&hint);
     let calibrate = button("Calibrate", "view-fullscreen-symbolic");
-    calibrate.add_css_class("accent");
+    let saved = gtk::CheckButton::with_label("Use saved calibration");
+    saved.set_tooltip_text(Some("Restore your saved center and movement ranges. Turn off to center automatically with symmetric movement."));
+    saved.set_visible(false);
+    device.append(&saved);
+    let tracker_motion = motion.clone();
+    let saved_hint = hint.clone();
+    let on_saved = saved.connect_toggled(move |button| {
+        let mut m = tracker_motion.borrow_mut();
+        let Some(live::Live::Infrared(camera)) = &mut m.live else {
+            return;
+        };
+        match placement::Calibration::select_saved(button.is_active()) {
+            Ok(choice) => {
+                camera.select(choice);
+                m.reset_response();
+                saved_hint.set_text(if choice.is_some() {
+                    "Saved calibration active."
+                } else {
+                    "Automatic centering · Symmetric turns"
+                });
+            }
+            Err(_) => {
+                saved_hint.set_text("Could not change calibration. Check your settings directory.")
+            }
+        }
+    });
     device.append(&calibrate);
     let m = motion.clone();
     let weak = win.downgrade();
@@ -804,9 +832,12 @@ fn build(app: &gtk::Application) {
                 &tracker_input,
                 if live { "Stop tracker" } else { "Use tracker" },
             );
-            center.set_sensitive(live);
+            center.set_sensitive(match &m.live {
+                Some(live::Live::Infrared(c)) => c.stable_center().is_some(),
+                _ => live,
+            });
             pause.set_sensitive(live);
-            output.set_sensitive(live && (!paused || sending));
+
             let camera = matches!(m.live, Some(live::Live::Infrared(_)));
             spatial_status.set_visible(values.spatial);
             if values.spatial {
@@ -853,19 +884,29 @@ fn build(app: &gtk::Application) {
             if badge.text() != source_label {
                 badge.set_text(source_label);
                 cal_button.set_sensitive(camera);
-                cal_status.set_text(if camera {
-                    if placement::Calibration::load().is_some() {
-                        "3D calibration loaded."
-                    } else if placement::Calibration::load_marks().is_some() {
-                        "Alignment saved · Calibrate to set your range."
-                    } else {
-                        "3D tracking · Calibrate to set your range."
-                    }
-                } else {
-                    "Calibration requires the Tobii camera."
+                saved.set_visible(camera && placement::Calibration::load().is_some());
+                cal_status.set_text(match &m.live {
+                    Some(live::Live::Infrared(c)) if c.using_saved => "Saved calibration active.",
+                    Some(live::Live::Infrared(_)) => "Automatic centering · Symmetric turns",
+                    _ => "Calibration is optional.",
                 });
             }
-            let guidance = if sending && !paused && !m.game_connected {
+            let centering = matches!(&m.live, Some(live::Live::Infrared(c)) if c.centering());
+            if let Some(live::Live::Infrared(c)) = &m.live {
+                if c.using_saved {
+                    saved.set_visible(true);
+                }
+                if saved.is_active() != c.using_saved {
+                    saved.block_signal(&on_saved);
+                    saved.set_active(c.using_saved);
+                    saved.unblock_signal(&on_saved);
+                }
+            }
+            saved.set_sensitive(!sending);
+            output.set_sensitive(sending || (live && !paused && !centering));
+            let guidance = if centering {
+                "Face forward and hold still. For an off-center tracker, select Recenter."
+            } else if sending && !paused && !m.game_connected {
                 if m.was_connected {
                     "Game not responding. Return to the game to resume tracking."
                 } else {
@@ -874,6 +915,8 @@ fn build(app: &gtk::Application) {
                         Mode::NativeTobii => "Launch your game with the Native Tobii Steam option.",
                     }
                 }
+            } else if camera {
+                "Select Recenter if your seating position changes."
             } else if live {
                 "Face forward, then select Recenter."
             } else {

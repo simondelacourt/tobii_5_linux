@@ -115,6 +115,9 @@ impl Motion {
                     true,
                     "Tracking".to_string(),
                 ),
+                None if camera.centering() && camera.face_in_view() => {
+                    (Pose::default(), false, "Centering · Hold still".into())
+                }
                 None => (Pose::default(), false, "Looking for face".into()),
             },
             Some(Live::External(feed)) => match feed.poll()? {

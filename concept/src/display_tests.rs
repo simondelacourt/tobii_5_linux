@@ -120,7 +120,8 @@ fn layout_and_profiles() {
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gtk::gio::Cancellable>).unwrap();
-    build(&app);
+    let motion = Rc::new(RefCell::new(Motion::default()));
+    build_window(&app, motion.clone());
     settle();
     let win = window("Headway");
     assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&win)).has_icon(APP_ID));
@@ -208,6 +209,35 @@ fn layout_and_profiles() {
         }
     }
     check_placement(win.downcast_ref().unwrap());
+    use crate::{capture::Capture, live::Live, placement::Calibration};
+    let saved = Calibration::load().unwrap();
+    assert_eq!(Calibration::enabled(), Some(saved));
+    // Simulate upgrading an existing calibration that predates the opt-in flag.
+    let path = Profiles::path().with_file_name("placement-mesh.ini");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, file.replace("use-saved=true", "")).unwrap();
+    assert_eq!(Calibration::enabled(), None);
+    motion.borrow_mut().live = Some(Live::Infrared(Box::new(Capture::simulated(None))));
+    settle();
+    let toggle = children(win.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+        .find(|t| t.label().as_deref() == Some("Use saved calibration"))
+        .unwrap();
+    assert!(toggle.is_visible() && !toggle.is_active());
+    check_width(&win);
+    for enabled in [true, false, true] {
+        toggle.set_active(enabled);
+        settle();
+        assert_eq!(Calibration::enabled(), enabled.then_some(saved));
+        assert_eq!(Calibration::load(), Some(saved));
+        let m = motion.borrow();
+        let Some(Live::Infrared(camera)) = &m.live else {
+            panic!()
+        };
+        assert_eq!(camera.using_saved, enabled);
+        assert_eq!(camera.centering(), !enabled);
+    }
     win.close();
 }
 

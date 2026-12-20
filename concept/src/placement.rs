@@ -191,10 +191,36 @@ impl Calibration {
         (left >= 0. && right <= 1. && right - left >= 0.02).then_some([left, right])
     }
 
+    // Older files contain a calibration but no explicit choice of tracking mode.
+    pub fn enabled() -> Option<Self> {
+        let file = glib::KeyFile::new();
+        file.load_from_file(Self::path(), glib::KeyFileFlags::NONE)
+            .ok()?;
+        if file.boolean("tracking", "use-saved").unwrap_or(false) {
+            Self::read(&file)
+        } else {
+            None
+        }
+    }
+
+    pub fn select_saved(enabled: bool) -> io::Result<Option<Self>> {
+        let file = glib::KeyFile::new();
+        file.load_from_file(Self::path(), glib::KeyFileFlags::NONE)
+            .map_err(io::Error::other)?;
+        let saved = Self::read(&file).ok_or_else(|| io::Error::other("Invalid calibration"))?;
+        file.set_boolean("tracking", "use-saved", enabled);
+        file.save_to_file(Self::path()).map_err(io::Error::other)?;
+        Ok(enabled.then_some(saved))
+    }
+
     pub fn load() -> Option<Self> {
         let file = glib::KeyFile::new();
         file.load_from_file(Self::path(), glib::KeyFileFlags::NONE)
             .ok()?;
+        Self::read(&file)
+    }
+
+    fn read(file: &glib::KeyFile) -> Option<Self> {
         let read = |key: &str| -> Option<[f64; 2]> {
             Some([file.double(key, "x").ok()?, file.double(key, "y").ok()?])
         };
@@ -218,6 +244,7 @@ impl Calibration {
     }
     pub fn save(&self) -> io::Result<()> {
         let file = glib::KeyFile::new();
+        file.set_boolean("tracking", "use-saved", true);
         for (key, [x, y]) in [
             ("marks", self.marks),
             ("center", self.center),
@@ -530,7 +557,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
                     Ok(_) => {
                         next.set_label("Save calibration");
                         title.set_text("All five points captured");
-                        hint.set_text("Save your calibration or choose a point to retake.");
+                        hint.set_text("Save to use these settings, or choose a point to retake.");
                     }
                     Err((point, message)) => {
                         next.set_label("Save center only");
@@ -616,7 +643,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
                     Calibration {
                         marks: marks.get(),
                         center: points[0],
-                        ..camera.calibration
+                        ..Calibration::load().unwrap_or_default()
                     },
                     false,
                 ),
@@ -629,7 +656,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
                 hint.set_text("Could not save calibration. Check your settings directory.");
                 return;
             }
-            camera.apply(result);
+            camera.select(Some(result));
             crate::debug_log::record(format_args!("calibration_saved full={full}"));
             status.set_text(if full {
                 "Calibration saved"
