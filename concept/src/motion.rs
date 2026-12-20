@@ -12,15 +12,36 @@ pub struct Motion {
     discovery: Option<head_motion::tobii::Discovery>,
     pub error: Option<String>,
     pub last: Pose,
+    pub extra: Option<(f32, [f32; 3])>,
     pub was_connected: bool,
     pub game_connected: bool,
     transmitting: bool,
     response: Response,
+    turn: TurnLimit,
 }
 
 impl Motion {
     pub fn reset_response(&mut self) {
         self.response = Response::default();
+        self.turn = TurnLimit::default();
+    }
+
+    pub fn select_mode(&mut self, mode: Mode) {
+        if self.sender.is_some() || self.mode == mode {
+            return;
+        }
+        debug_log::record(format_args!(
+            "mode_changed source=radio from={} to={} output_active={}",
+            self.mode.log_name(),
+            mode.log_name(),
+            self.sender.is_some()
+        ));
+        self.reset_response();
+        self.mode = mode;
+        self.error = mode.save().err().map(|error| {
+            debug_log::record(format_args!("mode_save_failed error={:?}", error.kind()));
+            format!("Could not save output mode. {error}")
+        });
     }
 
     pub fn start_output(&mut self, display: Option<[u32; 2]>) -> io::Result<()> {
@@ -70,6 +91,7 @@ impl Motion {
         [sx, sy, zone, curve, smoothing]: [f64; 5],
         invert: [bool; 2],
         paused: bool,
+        spatial: bool,
     ) -> io::Result<String> {
         if self
             .discovery
@@ -84,7 +106,12 @@ impl Motion {
         let (pose, available, mut state) = match &mut self.live {
             Some(Live::Infrared(camera)) => match camera.poll()? {
                 Some([x, y]) => (
-                    camera_response(shape(x), shape(y), profile),
+                    camera_response(
+                        camera_yaw(x, zone, curve, self.mode),
+                        shape(y),
+                        profile,
+                        self.mode,
+                    ),
                     true,
                     "Tracking".to_string(),
                 ),
@@ -104,7 +131,17 @@ impl Motion {
             self.reset_response();
             Pose::default()
         } else {
-            self.response.update(pose, smoothing, Instant::now())
+            let now = Instant::now();
+            let target = if matches!(self.live, Some(Live::Infrared(_))) {
+                self.turn.update(pose, smoothing, now)
+            } else {
+                pose
+            };
+            self.response.update(target, smoothing, now)
+        };
+        self.extra = match &self.live {
+            Some(Live::Infrared(camera)) if spatial && !paused && available => camera.lean.pose(),
+            _ => None,
         };
         if let Some(sender) = &mut self.sender {
             let connected = sender.connected();
@@ -121,18 +158,21 @@ impl Motion {
                 // The native Tobii camera interprets pitch in the opposite
                 // direction from TrackIR. Apply the profile on top of that.
                 let invert_pitch = invert[1] ^ (self.mode == Mode::NativeTobii);
-                sender.send(Pose {
-                    yaw: if invert[0] {
-                        -self.last.yaw
-                    } else {
-                        self.last.yaw
+                sender.send_pose(
+                    Pose {
+                        yaw: if invert[0] {
+                            -self.last.yaw
+                        } else {
+                            self.last.yaw
+                        },
+                        pitch: if invert_pitch {
+                            -self.last.pitch
+                        } else {
+                            self.last.pitch
+                        },
                     },
-                    pitch: if invert_pitch {
-                        -self.last.pitch
-                    } else {
-                        self.last.pitch
-                    },
-                })?;
+                    self.extra,
+                )?;
                 if !self.transmitting {
                     debug_log::record(format_args!(
                         "pose_sending mode={} state=active",
@@ -162,28 +202,84 @@ impl Motion {
             }
         }
         if paused {
-            state = "Paused".into();
+            state = format!("Paused · {}", self.mode.label());
         }
         Ok(state)
     }
 }
 
+// Games using native head angles apply a second camera response. Keep
+// more of the initial yaw slope without changing the configured end angle.
+fn camera_yaw(x: f64, zone: f64, curve: f64, mode: Mode) -> f64 {
+    let factor = if mode == Mode::NativeTobii { 0.5 } else { 1. };
+    softened(x, zone / 100., curve / 100. * factor)
+}
+
+#[test]
+fn native_small_turns_start_earlier_with_the_same_dead_zone_and_reach() {
+    for sign in [-1., 1.] {
+        let yaw = |x, mode| camera_yaw(sign * x, 10., 75., mode) * sign;
+        for x in [0., 0.1, 1., 1.4] {
+            assert_eq!(yaw(x, Mode::NativeTobii), yaw(x, Mode::TrackIr));
+        }
+        assert!(yaw(0.2, Mode::NativeTobii) > yaw(0.2, Mode::TrackIr));
+        assert_eq!(yaw(0.2, Mode::TrackIr), softened(0.2, 0.1, 0.75));
+    }
+}
+
 // A calibrated travel is one unit. Compress large turns progressively so
 // increased sensitivity does not cause a hard stop near the center.
-fn camera_response(x: f64, y: f64, [sx, sy, zone]: [f64; 3]) -> Pose {
+fn camera_response(x: f64, y: f64, [sx, sy, zone]: [f64; 3], mode: Mode) -> Pose {
     let axis = |v: f64, k: f64| {
         let travel = (v.abs() - zone / 100.).max(0.);
         v.signum() * (travel * k / 50.).tanh()
     };
+    // Games apply their own yaw gain to native head poses. Reserve the
+    // top of the slider for games configured with little or no gain.
+    let yaw_gain = match mode {
+        Mode::TrackIr => sx,
+        Mode::NativeTobii => sx * (sx / 100.).powi(2),
+    };
     Pose {
-        yaw: axis(x, sx) * MAX_YAW,
+        yaw: axis(x, yaw_gain) * MAX_YAW,
         pitch: axis(y, sy) * MAX_PITCH,
     }
 }
 
 #[test]
+fn short_downward_calibration_does_not_defeat_center_dead_zone() {
+    let c = crate::placement::Calibration::fit(
+        [0.4, 0.6],
+        [
+            [0., 0.],
+            [-0.32, -0.025],
+            [0.44, -0.09],
+            [0.04, 0.155],
+            [-0.04, -0.07],
+        ],
+    )
+    .unwrap();
+    let output = |degrees: f64, zone: f64| {
+        let [_, y] = c.tracking_map([0., degrees.to_radians()]);
+        camera_response(
+            0.,
+            softened(y, zone / 100., 0.75),
+            [40., 35., zone],
+            Mode::TrackIr,
+        )
+        .pitch
+    };
+    for sign in [-1., 1.] {
+        assert_eq!(output(sign * 1.5, 10.), 0.);
+        assert_eq!(output(sign * 3., 30.), 0.);
+        assert!(sign * output(sign * 7., 30.) > 5.);
+    }
+    assert!((output(2., 10.) + output(-2., 10.)).abs() < 1e-8);
+}
+
+#[test]
 fn turns_beyond_calibration_still_move() {
-    let pose = |x| camera_response(x, x, [60., 50., 6.]);
+    let pose = |x| camera_response(x, x, [60., 50., 6.], Mode::TrackIr);
     assert_eq!(pose(0.05), Pose::default());
     assert!(pose(1.3).yaw > pose(1.).yaw);
     assert!(pose(-1.3).pitch < pose(-1.).pitch);
@@ -194,6 +290,77 @@ fn turns_beyond_calibration_still_move() {
 fn softened(v: f64, zone: f64, amount: f64) -> f64 {
     let t = ((v.abs() - zone) / (1. - zone)).clamp(0., 1.);
     v - (v.abs() - zone).max(0.).copysign(v) * amount * (1. - t).powi(2)
+}
+
+// Limit the angle entering the two smoothing stages. This bounds speed
+// without building up a queue of old poses when a turn reverses.
+#[derive(Default)]
+struct TurnLimit {
+    at: Option<Instant>,
+    pose: Pose,
+}
+
+impl TurnLimit {
+    fn update(&mut self, goal: Pose, smoothing: f64, now: Instant) -> Pose {
+        let dt = self
+            .at
+            .replace(now)
+            .map_or(0.016, |at| now.duration_since(at).as_secs_f64().min(0.05));
+        if smoothing == 0. {
+            self.pose = goal;
+        } else {
+            // At 45%, traversing one axis from center takes at least 360 ms
+            // for a full-scale input step. Discard time lost to UI stalls.
+            let fraction = dt / (smoothing * 0.008);
+            let approach =
+                |value: f64, target: f64, limit: f64| value + (target - value).clamp(-limit, limit);
+            self.pose.yaw = approach(self.pose.yaw, goal.yaw, MAX_YAW * fraction);
+            self.pose.pitch = approach(self.pose.pitch, goal.pitch, MAX_PITCH * fraction);
+        }
+        self.pose
+    }
+}
+
+#[test]
+fn native_camera_leaves_yaw_gain_to_the_game() {
+    let pose = |mode, gain| camera_response(1., -1., [gain, 50., 6.], mode);
+    let native = pose(Mode::NativeTobii, 60.);
+    let track = pose(Mode::TrackIr, 60.);
+    assert!((32. ..34.).contains(&native.yaw));
+    assert!((68. ..70.).contains(&track.yaw));
+    assert_eq!(native.pitch, track.pitch);
+    assert_eq!(pose(Mode::NativeTobii, 100.), pose(Mode::TrackIr, 100.));
+}
+
+#[test]
+fn bounded_turns_reverse_immediately_and_settle_at_any_frame_rate() {
+    use std::time::Duration;
+    let goal = Pose {
+        yaw: MAX_YAW,
+        pitch: -MAX_PITCH,
+    };
+    let start = Instant::now();
+    for ms in [8, 16, 32] {
+        let mut limiter = TurnLimit::default();
+        limiter.update(Pose::default(), 45., start);
+        let mut now = start;
+        for _ in 0..(160 / ms) {
+            now += Duration::from_millis(ms);
+            limiter.update(goal, 45., now);
+        }
+        let p = limiter.pose;
+        assert!((p.yaw / MAX_YAW - 160. / 360.).abs() < 1e-8);
+        assert!((p.pitch / MAX_PITCH + 160. / 360.).abs() < 1e-8);
+        now += Duration::from_secs(2);
+        let back = limiter.update(Pose::default(), 45., now);
+        assert!(back.yaw < p.yaw && back.yaw > 0.);
+        for _ in 0..(512 / ms) {
+            now += Duration::from_millis(ms);
+            limiter.update(goal, 45., now);
+        }
+        assert_eq!(limiter.pose, goal);
+        assert_eq!(limiter.update(Pose::default(), 0., now), Pose::default());
+    }
 }
 
 #[derive(Default)]

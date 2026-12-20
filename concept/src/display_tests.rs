@@ -217,6 +217,20 @@ fn check_placement(parent: &gtk::ApplicationWindow) {
     let set = |p| motion.borrow_mut().live = Some(Live::Infrared(Box::new(Capture::simulated(p))));
     set(None);
     assert!(Calibration::load().is_none());
+    let marks = [0.30, 0.56];
+    if let Some(Live::Infrared(camera)) = &mut motion.borrow_mut().live {
+        camera.calibration.marks = marks;
+    }
+    placement::wizard(parent, motion.clone(), gtk::Label::new(None));
+    settle();
+    let first = window("Calibrate Tobii");
+    assert!(Calibration::load_marks().is_none());
+    press(&first, "Continue");
+    press(&first, "Cancel");
+    assert_eq!(Calibration::load_marks(), Some(marks));
+    assert!(Calibration::load().is_none());
+    // A fresh camera starts with default marks. Reopen using disk state.
+    set(None);
     placement::wizard(parent, motion.clone(), gtk::Label::new(None));
     settle();
     let win = window("Calibrate Tobii");
@@ -227,6 +241,10 @@ fn check_placement(parent: &gtk::ApplicationWindow) {
     {
         assert!(win.is_fullscreen());
     }
+    assert!(children(win.as_ref()).iter().any(|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains("7% of screen width left"))
+    }));
     let area = find::<gtk::DrawingArea>(&win);
     assert_eq!((area.width(), area.height()), (win.width(), win.height()));
     press(&win, "Continue");
@@ -236,18 +254,84 @@ fn check_placement(parent: &gtk::ApplicationWindow) {
         w.downcast_ref::<gtk::Label>()
             .is_some_and(|l| l.text().contains("Keep your face"))
     }));
-    for (i, p) in [[0., 0.], [-0.2, 0.], [0.2, 0.], [0., 0.1], [0., -0.1]]
-        .into_iter()
-        .enumerate()
-    {
-        assert!(Calibration::load().is_none());
+    let capture = |point| {
         std::thread::sleep(Duration::from_millis(500));
-        set(Some(p));
-        press(&win, if i == 4 { "Save" } else { "Capture" });
-    }
+        set(Some(point));
+        press(&win, "Capture");
+    };
+    let has_title = |s: &str| {
+        children(win.as_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == s)
+        })
+    };
+    capture([0., 0.]);
+    capture([-0.25, 0.]);
+    press(&win, "Back");
+    assert!(has_title("Retake · Turn left"));
+    capture([-0.3, 0.]);
+    assert!(has_title("3 / 5 · Turn right"));
+    capture([0.2, 0.]);
+    set(None);
+    settle();
+    assert!(has_title(
+        "Face lost. Lower your chin slightly until tracking returns."
+    ));
+    capture([0., 0.045]);
+    assert!(has_title("5 / 5 · Look down"));
+    capture([0., -0.04]);
+    assert!(has_title("All five points captured"));
+    assert!(has_title("Save calibration"));
+    assert!(Calibration::load().is_none());
+    find::<gtk::DropDown>(&win).set_selected(4);
+    press(&win, "Retake");
+    assert!(has_title("Retake · Look down"));
+    capture([0., -0.11]);
+    assert!(has_title("All five points captured"));
+    assert!(Calibration::load().is_none());
+    press(&win, "Save calibration");
+    let saved = Calibration::load().unwrap();
+    assert_eq!(saved.marks, marks);
+    assert!((saved.map([-0.3, 0.])[0] + 1.).abs() < 1e-10);
+    assert!((saved.map([0., -0.11])[1] + 1.).abs() < 1e-10);
     let [yaw, pitch] = Calibration::load().unwrap().map([0.2, 0.]);
     assert!((yaw - 1.).abs() < 1e-10 && pitch.abs() < 1e-10);
     assert!(!win.is_visible());
+    placement::wizard(parent, motion.clone(), gtk::Label::new(None));
+    settle();
+    let again = window("Calibrate Tobii");
+    press(&again, "Continue");
+    press(&again, "Cancel");
+    assert_eq!(Calibration::load(), Some(saved));
+    placement::wizard(parent, motion.clone(), gtk::Label::new(None));
+    settle();
+    let partial = window("Calibrate Tobii");
+    press(&partial, "Continue");
+    let center = [0.03, 0.02];
+    for point in [
+        center,
+        [-0.2, 0.075],
+        [0.3, 0.075],
+        [0.03, 0.065],
+        [0.03, -0.02],
+    ] {
+        std::thread::sleep(Duration::from_millis(500));
+        set(Some(point));
+        if let Some(Live::Infrared(camera)) = &mut motion.borrow_mut().live {
+            camera.calibration = saved;
+        }
+        press(&partial, "Capture");
+    }
+    press(&partial, "Save calibration");
+    assert!(!partial.is_visible());
+    let updated = Calibration::load().unwrap();
+    assert!((updated.center[0] - center[0]).abs() < 1e-10);
+    assert!((updated.center[1] - center[1]).abs() < 1e-10);
+    assert!(updated.map([-0.2, 0.075])[1].abs() < 1e-10);
+    assert!(updated.map([-0.2, 0.075])[0] < -0.9);
+    assert!(updated.map([0.3, 0.075])[0] > 0.9);
+    assert!(updated.map([0.03, 0.065])[1] > 0.4);
+    assert!(updated.map([0.03, -0.02])[1] < -0.4);
 }
 
 // An explicit external port keeps this test independent of USB hardware.
@@ -309,6 +393,14 @@ fn check_live_output(win: &gtk::Window, port: u16) {
             .find(|t| t.label().as_deref() == Some(label))
             .unwrap()
     };
+    let spatial = toggle("Head position and roll");
+    assert!(!spatial.is_active());
+    spatial.set_active(true);
+    send(20., -10.);
+    settle();
+    assert!(status("Use the Tobii camera"));
+    assert_eq!(latest(), Some((yaw, pitch)));
+    spatial.set_active(false);
     let pitch_toggle = toggle("Invert pitch");
     let yaw_toggle = toggle("Invert yaw");
     assert!(pitch_toggle.is_active() && yaw_toggle.is_active());
@@ -348,6 +440,7 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     settle();
     assert_eq!(latest(), Some((0., 0.)));
     press(win, "Pause");
+    assert!(status("Paused · TrackIR"));
     send(40., -10.);
     settle();
     assert_eq!(latest(), None);
@@ -365,6 +458,10 @@ fn check_live_output(win: &gtk::Window, port: u16) {
             io::{Read, Write},
             net::TcpStream,
         };
+        let selector: gtk::MenuButton = find(win);
+        assert!(selector.is_sensitive());
+        selector.popup();
+        settle();
         let native = toggle("Native Tobii (experimental)");
         let trackir = toggle("TrackIR");
         assert!(trackir.is_active());
@@ -408,7 +505,49 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         let mut header = [0; 24];
         discovery.read_exact(&mut header).unwrap();
         assert_eq!(&header[..4], &0x52u32.to_be_bytes());
+        assert!(!selector.is_sensitive());
+        press(win, "Pause");
+        assert!(status("Paused · Native Tobii"));
+        assert!(!selector.is_sensitive());
+        // Even a stray toggle while paused cannot change the active or saved mode.
         trackir.set_active(true);
+        settle();
+        assert!(native.is_active() && !trackir.is_active());
+        assert!(game_output::Mode::load() == Mode::NativeTobii);
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, 4455)).is_ok());
+        press(win, "Resume");
+        send(40., -20.);
+        settle();
+        assert!(latest_native().yaw < -20.);
+        assert_eq!(latest(), None);
+        assert!(native.is_active() && !trackir.is_active());
+        assert!(!selector.is_sensitive());
+        press(win, "Stop output");
+        assert!(selector.is_sensitive());
+        press(win, "Pause");
+        assert!(!selector.is_sensitive());
+        assert!(status("Paused · Native Tobii"));
+        // Simulate focus leaving and returning with no active sender.
+        let other = gtk::Window::builder().transient_for(win).build();
+        other.present();
+        settle();
+        other.close();
+        win.present();
+        trackir.set_active(true);
+        settle();
+        assert!(native.is_active() && !trackir.is_active());
+        assert!(game_output::Mode::load() == Mode::NativeTobii);
+        assert_eq!(selector.label().as_deref(), Some("Native Tobii"));
+        press(win, "Resume");
+        assert!(selector.is_sensitive());
+        trackir.set_active(true);
+        settle();
+        assert!(native.is_active() && !trackir.is_active());
+        selector.popup();
+        settle();
+        trackir.set_active(true);
+        settle();
+        assert!(trackir.is_active() && !native.is_active());
         assert!(game_output::Mode::load() == Mode::TrackIr);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, 4455)).is_err());
         latest();
@@ -424,12 +563,13 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     assert!(log.contains("output_stopped mode=trackir reason=stop-button"));
     if std::env::var_os("CHECK_NATIVE_OUTPUT").is_some() {
         assert!(log.contains("mode_changed source=radio from=trackir to=native-tobii"));
-        assert!(
-            log.contains(
-                "mode_changed source=radio from=native-tobii to=trackir output_active=true"
-            )
-        );
-        assert!(log.contains("output_stopped mode=native-tobii reason=mode-change"));
+        assert!(log.contains(
+            "mode_changed source=radio from=native-tobii to=trackir output_active=false"
+        ));
+        assert_eq!(log.matches("mode_changed ").count(), 2);
+        assert!(log.contains("pause_changed paused=true mode=native-tobii output_active=true"));
+        assert!(log.contains("pause_changed paused=false mode=native-tobii output_active=true"));
+        assert!(log.contains("output_stopped mode=native-tobii reason=stop-button"));
         assert!(log.contains("tobii_discovery event=ClientAccepted"));
         assert!(log.contains("tobii_discovery event=ClientClosedOnStop"));
     }

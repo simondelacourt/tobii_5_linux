@@ -13,6 +13,7 @@ mod profiles;
 use profiles::{PRESETS, Profile, Profiles};
 use std::cell::RefCell;
 mod scene;
+mod spatial;
 use gtk::{
     Orientation::{Horizontal, Vertical},
     gdk, glib,
@@ -308,8 +309,22 @@ fn build(app: &gtk::Application) {
         Mode::TrackIr => trackir.set_active(true),
         Mode::NativeTobii => native.set_active(true),
     }
-    modes.append(&trackir);
-    modes.append(&native);
+    // Keep radio navigation out of the main window's focus chain. A
+    // mode change requires opening the selector while output is stopped.
+    let selector = gtk::MenuButton::new();
+    selector.set_halign(gtk::Align::Start);
+    selector.set_label(motion.borrow().mode.label());
+    let choices = gtk::Box::new(Vertical, 8);
+    choices.add_css_class("output-choices");
+    choices.append(&trackir);
+    choices.append(&native);
+    let menu = gtk::Popover::new();
+    menu.set_child(Some(&choices));
+    selector.set_popover(Some(&menu));
+    modes.append(&selector);
+    let mode_hint = text("", "muted");
+    mode_hint.set_wrap(true);
+    modes.append(&mode_hint);
     let native_setup = gtk::Button::with_label("Set up Native Tobii…");
     native_setup.set_halign(gtk::Align::Start);
     native_setup.set_visible(native.is_active());
@@ -320,29 +335,31 @@ fn build(app: &gtk::Application) {
             game_output::native_setup(&win);
         }
     });
+    let pause = gtk::ToggleButton::with_label("Pause");
     for (button, mode) in [(&trackir, Mode::TrackIr), (&native, Mode::NativeTobii)] {
         let motion = motion.clone();
         let setup = native_setup.clone();
+        let menu = menu.downgrade();
+        let selector = selector.downgrade();
+        let pause = pause.clone();
         button.connect_toggled(move |button| {
-            if button.is_active() {
-                let mut motion = motion.borrow_mut();
-                if motion.mode == mode {
-                    return;
-                }
-                debug_log::record(format_args!(
-                    "mode_changed source=radio from={} to={} output_active={}",
-                    motion.mode.log_name(),
-                    mode.log_name(),
-                    motion.sender.is_some()
-                ));
-                motion.stop("mode-change");
-                motion.mode = mode;
-                motion.error = mode.save().err().map(|error| {
-                    debug_log::record(format_args!("mode_save_failed error={:?}", error.kind()));
-                    format!("Could not save output mode. {error}")
-                });
-                setup.set_visible(mode == Mode::NativeTobii);
+            if !button.is_active() {
+                return;
             }
+            let (Some(menu), Some(selector)) = (menu.upgrade(), selector.upgrade()) else {
+                return;
+            };
+            if !menu.is_visible()
+                || pause.is_active()
+                || motion.borrow().sender.is_some()
+                || motion.borrow().mode == mode
+            {
+                return;
+            }
+            motion.borrow_mut().select_mode(mode);
+            selector.set_label(mode.label());
+            setup.set_visible(mode == Mode::NativeTobii);
+            menu.popdown();
         });
     }
     let output = gtk::Button::with_label("Start output");
@@ -353,7 +370,6 @@ fn build(app: &gtk::Application) {
     ));
     state.set_hexpand(true);
     let center = button("Recenter", "find-location-symbolic");
-    let pause = gtk::ToggleButton::with_label("Pause");
     pause.set_width_request(95);
     actions.append(&state);
 
@@ -451,8 +467,10 @@ fn build(app: &gtk::Application) {
         let (min, max) = profiles::LIMITS[i];
         let range = gtk::Scale::with_range(Horizontal, min, max, 1.);
         match i {
+            0 => r.set_tooltip_text(Some("Reduce this if turns go too far. Native Tobii leaves more of the turning range to the game.")),
+            1 => r.set_tooltip_text(Some("Adjust how far the view moves when you nod.")),
             3 => r.set_tooltip_text(Some("Higher values soften small movements while keeping the same reach at a full turn.")),
-            4 => r.set_tooltip_text(Some("Higher values reduce jitter and take longer to follow a turn. Set to 0% for immediate output.")),
+            4 => r.set_tooltip_text(Some("Increase this if turns happen too quickly. It reduces shake and limits camera turn speed. Set to 0% for immediate output.")),
             _ => {}
         }
         range.set_hexpand(true);
@@ -534,6 +552,24 @@ fn build(app: &gtk::Application) {
         switches.push(toggle);
     }
     settings.append(&direction);
+    let spatial = gtk::CheckButton::with_label("Head position and roll");
+    spatial.set_tooltip_text(Some("Experimental. Track leaning and head tilt. Use Recenter while facing forward. Requires the updated game receiver."));
+    spatial.set_active(profiles.borrow().spatial);
+    let spatial_profiles = profiles.clone();
+    let message = status.clone();
+    spatial.connect_toggled(move |button| {
+        let mut prefs = spatial_profiles.borrow_mut();
+        prefs.spatial = button.is_active();
+        debug_log::record(format_args!("spatial_tracking enabled={}", prefs.spatial));
+        if writable {
+            persist(&prefs, &message);
+        }
+    });
+    settings.append(&spatial);
+    let spatial_status = text("", "muted");
+    spatial_status.set_wrap(true);
+    spatial_status.set_visible(false);
+    settings.append(&spatial_status);
     lower.append(&settings);
     lower.append(&device);
     body.append(&lower);
@@ -605,7 +641,10 @@ fn build(app: &gtk::Application) {
         glib::idle_add_local_once(move || reflow(width));
     });
     let m = motion.clone();
-    area.set_draw_func(move |_, c, w, h| scene::draw(c, w, h, m.borrow().last));
+    area.set_draw_func(move |_, c, w, h| {
+        let m = m.borrow();
+        scene::draw(c, w, h, m.last, m.extra)
+    });
     let m = motion.clone();
     center.clone().connect_clicked(move |_| {
         let mut m = m.borrow_mut();
@@ -674,8 +713,15 @@ fn build(app: &gtk::Application) {
             }
         }
     });
+    let m = motion.clone();
     pause.connect_toggled(move |b| {
-        debug_log::record(format_args!("pause_changed paused={}", b.is_active()));
+        let m = m.borrow();
+        debug_log::record(format_args!(
+            "pause_changed paused={} mode={} output_active={}",
+            b.is_active(),
+            m.mode.log_name(),
+            m.sender.is_some()
+        ));
         b.set_label(if b.is_active() { "Resume" } else { "Pause" });
     });
 
@@ -684,27 +730,52 @@ fn build(app: &gtk::Application) {
         Duration::from_millis(16),
         move || {
             let mut m = motion.borrow_mut();
-            let previous = m.last;
+            let previous = (m.last, m.extra);
             let values = profiles.borrow();
             let profile = &values.items[values.selected];
             let paused = pause.is_active();
-            let label = match m.tick(profile.values, profile.invert, paused) {
+            let label = match m.tick(profile.values, profile.invert, paused, values.spatial) {
                 Ok(label) => label,
                 Err(e) => {
                     debug_log::record(format_args!("tracking_or_output_error error={e}"));
                     m.stop("tracking-or-output-error");
                     m.live = None;
                     m.last = head_motion::Pose::default();
+                    m.extra = None;
                     m.error = Some(e.to_string());
                     "Tracker off".into()
                 }
             };
-            if m.last != previous {
+            if (m.last, m.extra) != previous {
                 area.queue_draw();
             }
             let live = m.live.is_some();
             let sending = m.sender.is_some();
 
+            let locked = sending || paused;
+            if locked && menu.is_visible() {
+                menu.popdown();
+            }
+            selector.set_sensitive(!locked);
+            // The chosen mode is authoritative, even after focus changes.
+            let active = match m.mode {
+                Mode::TrackIr => &trackir,
+                Mode::NativeTobii => &native,
+            };
+            if !menu.is_visible() && !active.is_active() {
+                active.set_active(true);
+            }
+            let help = if sending {
+                "Stop output to change mode."
+            } else if paused {
+                "Resume to change mode."
+            } else {
+                ""
+            };
+            if mode_hint.text() != help {
+                mode_hint.set_text(help);
+            }
+            mode_hint.set_visible(locked);
             let message = m.error.as_deref().unwrap_or(&label);
             if state.text() != message {
                 state.set_text(message);
@@ -737,6 +808,22 @@ fn build(app: &gtk::Application) {
             pause.set_sensitive(live);
             output.set_sensitive(live && (!paused || sending));
             let camera = matches!(m.live, Some(live::Live::Infrared(_)));
+            spatial_status.set_visible(values.spatial);
+            if values.spatial {
+                let message = match m.extra {
+                    Some((roll, [x, y, z])) => {
+                        format!("Roll {roll:.0}° · X {x:.0}  Y {y:.0}  Z {z:.0} mm (est.)")
+                    }
+                    None if !camera => {
+                        "Use the Tobii camera to track leaning and tilt.".to_string()
+                    }
+                    None if paused => "Head position paused.".to_string(),
+                    None => "Face forward to center head position.".to_string(),
+                };
+                if spatial_status.text() != message {
+                    spatial_status.set_text(&message);
+                }
+            }
             ir_toggle.set_visible(camera);
             if !camera {
                 ir_toggle.set_active(false);
@@ -769,6 +856,8 @@ fn build(app: &gtk::Application) {
                 cal_status.set_text(if camera {
                     if placement::Calibration::load().is_some() {
                         "3D calibration loaded."
+                    } else if placement::Calibration::load_marks().is_some() {
+                        "Alignment saved · Calibrate to set your range."
                     } else {
                         "3D tracking · Calibrate to set your range."
                     }

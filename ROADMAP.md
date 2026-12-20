@@ -1,10 +1,12 @@
 # Roadmap
 
-Provide one native Linux head tracker for flight, driving and other simulators. No separate OpenTrack setup or Windows helper.
+Run head tracking on Linux for flight, driving and other simulators without a separate OpenTrack setup.
 
 ## Current status
 
-The [Rust receiver](bridge/README.md) passed synthetic tests in an isolated Proton client. The Rust preview and synthetic command sequence share a camera pose format. The GTK app now reads infrared frames directly in Rust and estimates yaw and pitch. In-game direction, accuracy and direct delivery still need verification.
+[Headway RC4](docs/releases/v0.1.0-rc.4.md) estimates yaw and pitch from infrared frames and adds optional head position and roll. ETS2 accepted TrackIR output and recognized Native Tobii under Proton 11. The player confirmed [synthetic cab movement](docs/TOBII-PROBE.md#cab-movement-investigation) in Native Tobii mode. Live response and recovery still need tuning.
+
+Tracking runs on Linux. TrackIR uses a receiver DLL in the game prefix. Native Tobii currently requires a Steam launch option that starts a Rust helper under Proton. Neither path proves helper-free delivery. See the [verification record](docs/TESTING.md#validation-record).
 
 ## Vision
 
@@ -18,29 +20,26 @@ Start with the [task list](docs/TASKS.md). Use [synthetic poses](docs/TESTING.md
 
 ### Now
 
-- [x] [Match a local connection to ETS2 under Proton](docs/TOBII.md#ets2-process-match).
-- [ ] Verify [built-in Tobii discovery](docs/TOBII.md) under Proton while preserving the existing 3D tracking pipeline.
-
-- [ ] Test the [general-purpose concept](concept/README.md) without a game installed. Establish baselines in a flight simulator, ETS2 and ATS.
-- [ ] Drive cockpit and cab cameras from a native Rust process with synthetic inputs. Repeat from a Flatpak without OpenTrack or any tracker process under Proton.
-- [x] Check whether the tracker's built-in infrared camera can supply usable frames on Linux.
+- [ ] Tune live movement in ETS2. Compare Headway and in-game response settings separately. Check mirror turns, dashboard glances, upward pitch, drift, blinks and recovery against the [Windows benchmark](docs/TESTING.md#driving-benchmark).
+- [ ] Verify both output modes through focus changes, input loss, game restart and USB reconnect. Check that the selected mode persists and that movement resumes without a jump.
+- [ ] Record direction, neutral return and stop behavior for both axes from the Flatpak. Repeat with Steam already running and verify wheel controls and rollback.
+- [ ] Verify first use with a real tracker and no Steam or game installed. Measure camera field of view, CPU use and USB coexistence.
 
 ### Next
 
-- [x] Bring live Tobii input into Rust with documented source provenance.
-- [ ] Compare mirror checks, dashboard glances, blinks and recovery against the Windows driving benchmark in the trucking tests. Check instrument scans and side views in a flight simulator.
+- [ ] Repeat synthetic and live checks in ATS and one flight simulator. Include instrument scans, side views and flight controls.
+- [ ] Verify one-click startup, per-game profile selection, wheel shortcuts and reversible setup for each output mode. Test calibration cancellation and persistence after reboot.
 
 ### Later
 
-- [ ] Ship guided calibration, one-click tracking and reversible game setup.
-- [ ] Build and test without Zig, verify a clean install on Bazzite and review redistribution rights.
-- [ ] Automate [Flatpak releases](docs/RELEASING.md) and verify the stable download across the compatibility matrix.
-
+- [ ] Verify a clean Bazzite install, upgrade, removal and reboot without the Zig prototype or OpenTrack. Finish dependency, model and redistribution review.
+- [ ] Rehearse a stable draft and verify the downloaded Flatpak against the hardware-tested checksum and [compatibility matrix](docs/TESTING.md#cross-game-compatibility).
 - [ ] Publish on Flathub and verify installation and updates through a software center.
 
 ### Future
 
-Expand verified output support and test Flatpak Steam.
+- [ ] Test Flatpak Steam and additional games. Evaluate delivery without a separate Proton helper.
+- [ ] Verify experimental head position and roll in a parked cab for both output modes.
 
 ## Out of scope
 
@@ -49,3 +48,8 @@ Wrapping or shipping Zig components, proprietary Tobii software, game patching a
 ## Completed
 
 - [x] Tested native USB capture, UDP output and simulated dropout recovery in the Zig prototype.
+- [x] Capture [infrared frames](docs/TRACKING.md) and estimate live head movement in Rust with [source attribution](ATTRIBUTION.md).
+- [x] Implement [guided placement, five-point head calibration and named profiles](concept/README.md#use-the-tobii-camera).
+- [x] Verify ETS2 discovery and synthetic cab movement through Native Tobii under Proton 11.
+- [x] Verify live ETS2 TrackIR movement and a successful return from Alt-Tab.
+- [x] Automate [Flatpak candidate releases](.github/workflows/flatpak.yml) with checksums.

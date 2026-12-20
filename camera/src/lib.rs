@@ -44,4 +44,4 @@ mod face;
 pub use face::{Detector, Face};
 
 mod mesh;
-pub use mesh::Tracker;
+pub use mesh::{HeadPose, Spatial, Tracker};

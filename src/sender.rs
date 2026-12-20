@@ -40,17 +40,30 @@ impl Sender {
     }
 
     pub fn send(&self, pose: Pose) -> io::Result<()> {
+        self.send_pose(pose, None)
+    }
+
+    pub fn send_pose(&self, pose: Pose, spatial: Option<(f32, [f32; 3])>) -> io::Result<()> {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_millis() as u64;
+        let (roll, position) = spatial.unwrap_or_default();
         let sample = Sample {
+            roll,
+            position,
             time,
             yaw: pose.yaw as f32,
             pitch: pose.pitch as f32,
         };
-        self.0
-            .send_to(&sample.encode(), (Ipv4Addr::LOCALHOST, self.2))?;
+        let mut bytes = sample.encode();
+        let packet = if spatial.is_some() {
+            &bytes[..]
+        } else {
+            bytes[..4].copy_from_slice(b"HM01");
+            &bytes[..crate::wire::LEGACY_SIZE]
+        };
+        self.0.send_to(packet, (Ipv4Addr::LOCALHOST, self.2))?;
         Ok(())
     }
 }

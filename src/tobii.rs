@@ -563,7 +563,12 @@ mod tests {
     #[test]
     fn pose_axes_and_units() {
         let mut out = [0; 512];
-        let frame = sesp::pose(&mut out, 12, 0x1234567812345678, 90., -45.);
+        let frame = sesp::pose(
+            &mut out,
+            12,
+            0x1234567812345678,
+            [90., -45., 30., 10., -15., -50.],
+        );
         assert_eq!(sesp::decode(frame), Some((122, 12, 8)));
         assert_eq!(
             &frame[56..64],
@@ -571,6 +576,11 @@ mod tests {
                 .map(f32::to_le_bytes)
                 .concat()
         );
+        assert_eq!(
+            &frame[44..56],
+            &[10f32, -15., 550.].map(f32::to_le_bytes).concat()
+        );
+        assert_eq!(&frame[64..68], &30f32.to_radians().to_le_bytes());
         out[8] ^= 1;
         assert!(sesp::decode(&out).is_none());
     }
