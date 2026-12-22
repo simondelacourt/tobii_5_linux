@@ -7,6 +7,8 @@ use std::io::{self, Error};
 const SIDE: usize = 192;
 #[derive(Clone, Copy, Debug)]
 pub struct HeadPose {
+    /// Eyelid centers in pixels relative to the image center, ordered by image X.
+    pub eyes: [[f64; 2]; 2],
     pub angles: [f64; 2],
     pub spatial: Option<Spatial>,
 }
@@ -37,7 +39,10 @@ impl Spatial {
     }
 }
 
+/// Returns 468 XYZ landmarks and the presence logit. None uses the CPU path.
+type MeshRunner = Box<dyn FnMut(&[f32]) -> Option<([f32; 1404], f32)> + Send>;
 pub struct Tracker {
+    accelerator: Option<MeshRunner>,
     detector: Detector,
     mesh: Session,
     region: FaceRegion,
@@ -53,10 +58,18 @@ impl Tracker {
             .commit_from_memory(include_bytes!("../models/face_landmark.onnx"))
             .map_err(Error::other)?;
         Ok(Self {
+            accelerator: None,
             detector,
             mesh,
             region: FaceRegion::default(),
         })
+    }
+
+    pub fn set_accelerator(
+        &mut self,
+        run: impl FnMut(&[f32]) -> Option<([f32; 1404], f32)> + Send + 'static,
+    ) {
+        self.accelerator = Some(Box::new(run));
     }
 
     /// Camera-relative yaw and pitch in radians. A failed fit is a missed frame.
@@ -65,6 +78,11 @@ impl Tracker {
     }
 
     pub fn pose(&mut self, frame: &Image) -> io::Result<Option<HeadPose>> {
+        Ok(self.pose_with_crop(frame)?.map(|(pose, _)| pose))
+    }
+
+    /// The actual accepted crop, including any fallback, for matched comparisons.
+    pub fn pose_with_crop(&mut self, frame: &Image) -> io::Result<Option<(HeadPose, [f32; 3])>> {
         let detected = self
             .detector
             .detect(frame)?
@@ -72,13 +90,40 @@ impl Tracker {
             .as_ref()
             .and_then(crop);
         let mut region = std::mem::take(&mut self.region);
-        let result = region.track(detected, |region| self.fit_region(frame, region));
+        let result = region.track(detected, |region| {
+            Ok(self.fit_region(frame, region)?.map(|pose| (pose, region)))
+        });
         self.region = region;
         result
     }
 
-    fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<HeadPose>> {
-        let pixels = resample(frame, region);
+    /// Diagnostic control for a stationary subject. Lock the first successful
+    /// crop and repeat inference without following the detector. Use a separate tracker.
+    pub fn stationary_pose(&mut self, frame: &Image) -> io::Result<Option<HeadPose>> {
+        match self.region.last_good {
+            Some(region) => self.fit_region(frame, region),
+            None => self.pose(frame),
+        }
+    }
+
+    /// Control for paired diagnostics. Use the original detector smoothing
+    /// on a separate tracker so the two crop histories remain independent.
+    pub fn baseline_pose(&mut self, frame: &Image) -> io::Result<Option<HeadPose>> {
+        self.region.baseline = true;
+        let result = self.pose(frame);
+        self.region.baseline = false;
+        result
+    }
+
+    /// Fit a previously selected crop for offline model evaluation.
+    pub fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<HeadPose>> {
+        let pixels = resample(frame, region, SIDE);
+        if let Some(run) = &mut self.accelerator {
+            if let Some((xyz, score)) = run(&pixels) {
+                return Ok(Self::decode(frame, region, &xyz, score));
+            }
+            self.accelerator = None;
+        }
         let input = Tensor::from_array(([1, 3, SIDE, SIDE], pixels)).map_err(Error::other)?;
         let results = self.mesh.run(ort::inputs![input]).map_err(Error::other)?;
         let (_, score) = results[1]
@@ -87,8 +132,12 @@ impl Tracker {
         let (_, xyz) = results[0]
             .try_extract_tensor::<f32>()
             .map_err(Error::other)?;
+        Ok(Self::decode(frame, region, xyz, score[0]))
+    }
+
+    fn decode(frame: &Image, region: [f32; 3], xyz: &[f32], score: f32) -> Option<HeadPose> {
         // Presence is a logit. Require at least 90% confidence.
-        let result = if score[0] >= 2.2 {
+        if score >= 2.2 {
             let [x, y, side] = region;
             let offset = [
                 x as f64 - frame.width as f64 / 2.,
@@ -97,8 +146,7 @@ impl Tracker {
             estimate(xyz, offset, side as f64 / SIDE as f64)
         } else {
             None
-        };
-        Ok(result)
+        }
     }
 }
 
@@ -106,6 +154,7 @@ impl Tracker {
 struct FaceRegion {
     last_good: Option<[f32; 3]>,
     misses: u8,
+    baseline: bool,
 }
 
 impl FaceRegion {
@@ -114,17 +163,35 @@ impl FaceRegion {
         detected: Option<[f32; 3]>,
         mut fit: impl FnMut([f32; 3]) -> io::Result<Option<T>>,
     ) -> io::Result<Option<T>> {
-        if let Some(mut region) = detected {
+        if let Some(raw) = detected {
+            let mut region = raw;
             if let Some(old) = self.last_good {
-                let distance = (region[0] - old[0]).hypot(region[1] - old[1]);
-                if distance < old[2] * 0.15 && (region[2] - old[2]).abs() < old[2] * 0.3 {
-                    for i in 0..3 {
-                        region[i] = old[i] * 0.7 + region[i] * 0.3;
-                    }
+                let shift = (raw[0] - old[0]).hypot(raw[1] - old[1]) / old[2];
+                let resize = (raw[2] - old[2]).abs() / old[2];
+                if shift < 0.15 && resize < 0.30 {
+                    // Small detector fluctuations move the resampling grid even
+                    // on a stationary face. Let real leans move the crop quickly.
+                    let weight = if self.baseline {
+                        0.30
+                    } else {
+                        // Anchor only the sampling window. Landmarks and angles
+                        // are still measured afresh even for subpixel movements.
+                        let t = ((shift.max(resize * 0.5) - 0.03) / 0.07).clamp(0., 1.);
+                        t * t * (3. - 2. * t)
+                    };
+                    region = std::array::from_fn(|i| old[i] + weight * (raw[i] - old[i]));
                 }
             }
             if let Some(angles) = fit(region)? {
                 self.last_good = Some(region);
+                self.misses = 0;
+                return Ok(Some(angles));
+            }
+            if !self.baseline
+                && region != raw
+                && let Some(angles) = fit(raw)?
+            {
+                self.last_good = Some(raw);
                 self.misses = 0;
                 return Ok(Some(angles));
             }
@@ -162,26 +229,27 @@ fn crop(face: &Face) -> Option<[f32; 3]> {
     ])
 }
 
-fn resample(frame: &Image, [x, y, side]: [f32; 3]) -> Vec<f32> {
-    let mut pixels = vec![0.; SIDE * SIDE * 3];
+/// Square, planar RGB crop in [0,1] with identical channels for infrared.
+pub fn resample(frame: &Image, [x, y, side]: [f32; 3], size: usize) -> Vec<f32> {
+    let mut pixels = vec![0.; size * size * 3];
     let coord = |i: usize, center: f32, limit: usize| {
         let f =
-            (center + ((i as f32 + 0.5) / SIDE as f32 - 0.5) * side).clamp(0., (limit - 1) as f32);
+            (center + ((i as f32 + 0.5) / size as f32 - 0.5) * side).clamp(0., (limit - 1) as f32);
         (f as usize, (f as usize + 1).min(limit - 1), f.fract())
     };
-    for j in 0..SIDE {
+    for j in 0..size {
         let (top, bottom, v) = coord(j, y, frame.height);
-        for i in 0..SIDE {
+        for i in 0..size {
             let (left, right, u) = coord(i, x, frame.width);
             let row = |k| {
                 let p = &frame.pixels[k * frame.stride..];
                 p[left] as f32 * (1. - u) + p[right] as f32 * u
             };
-            pixels[j * SIDE + i] = (row(top) * (1. - v) + row(bottom) * v) / 255.;
+            pixels[j * size + i] = (row(top) * (1. - v) + row(bottom) * v) / 255.;
         }
     }
-    pixels.copy_within(0..SIDE * SIDE, SIDE * SIDE);
-    pixels.copy_within(0..SIDE * SIDE, 2 * SIDE * SIDE);
+    pixels.copy_within(0..size * size, size * size);
+    pixels.copy_within(0..size * size, 2 * size * size);
     pixels
 }
 
@@ -302,7 +370,20 @@ fn estimate(xyz: &[f32], offset: [f64; 2], sensor_scale: f64) -> Option<HeadPose
                 origin,
                 pixels_per_mm,
             });
+    // Average inner/outer corners and upper/lower lids in the original sensor crop.
+    let mut eyes = [[33, 133, 159, 145], [362, 263, 386, 374]].map(|indices: [usize; 4]| {
+        std::array::from_fn(|axis| {
+            let mean = indices
+                .iter()
+                .map(|&i| xyz[i * 3 + axis] as f64)
+                .sum::<f64>()
+                / 4.;
+            offset[axis] + (mean - SIDE as f64 / 2.) * sensor_scale
+        })
+    });
+    eyes.sort_by(|a, b| a[0].total_cmp(&b[0]));
     Some(HeadPose {
+        eyes,
         angles: [yaw, pitch],
         spatial,
     })
@@ -416,4 +497,26 @@ fn no_pose_on_blank_input() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn crop_damps_noise_follows_leans_and_retries_current_detection() {
+    for sign in [-1., 1.] {
+        let mut crop = FaceRegion::default();
+        let mut fit = |region| Ok(Some(region));
+        crop.track(Some([100., 80., 200.]), &mut fit).unwrap();
+        let [x, _, _] = crop
+            .track(Some([100. + sign, 80., 200.]), &mut fit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(x, 100.);
+        let lean = [100. + sign * 25., 80., 200.];
+        assert_eq!(crop.track(Some(lean), &mut fit).unwrap(), Some(lean));
+        let raw = [lean[0] + 2., 80., 200.];
+        assert_eq!(
+            crop.track(Some(raw), |r| Ok((r == raw).then_some(r)))
+                .unwrap(),
+            Some(raw)
+        );
+    }
 }

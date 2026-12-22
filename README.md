@@ -12,7 +12,7 @@ Flathub is the planned home for installation and updates. Download **Headway.fla
 
 ## Proton bridge experiment
 
-The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. Development builds with a **Games** button include [opt-in setup for individual Proton games](concept/README.md#game-output). The first release candidate lacks this feature.
+The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. Development builds with a **Set up game…** button include [opt-in setup for individual Proton games](concept/README.md#game-output). The first release candidate lacks this feature.
 
 ## Test camera movement
 

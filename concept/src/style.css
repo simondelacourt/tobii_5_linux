@@ -57,19 +57,33 @@ dropdown popover row image { margin-left: 10px; color: #7ce1ca; }
 .error {color: #ffaba2;}
 
 .placement { background: #0d171f; color: white; }
-headerbar button.games {
-    background: #363e49;
-    color: #f7f8fa;
-    box-shadow: none;
-    text-shadow: none;
+.navigation {background:#20252c;}
+.navigation button {
+    background: transparent;
     border: 0;
     border-radius: 8px;
-    padding: 5px 12px;
+    box-shadow: none;
+    color: #b4bdc8;
+    font-weight: 600;
+    padding: 6px 12px;
+    min-width: 0;
+    text-shadow: none;
 }
-headerbar button.games:hover { background: #47515e; }
+.navigation button:hover {background:#323a45;color:#fff;}
+.navigation button:checked {background:#244742;color:#9af0dc;}
+.body button:disabled {opacity:0.55;}
+.body expander > title {font-weight:600; padding: 5px 0;}
+.body expander > title:hover {color:#98e6d3;}
+.body expander > title > arrow {margin-right:8px;}
+.body checkbutton:checked {color:#98e6d3;}
 
 .output-choices {
     background: #232931;
     color: #f3f5f7;
     padding: 10px;
 }
+
+.cab-bar {background:rgba(12,21,31,0.94);color:#e2f6f5;padding:7px 10px;border-radius:14px;font-weight:600;font-feature-settings:"tnum";}
+.cab-bar label {margin:0 6px;}
+.cab-bar button {background:#32434f;color:#f1faf9;padding:6px 10px;border:0;border-radius:8px;box-shadow:none;text-shadow:none;}
+.cab-bar button:hover {background:#48606c;}

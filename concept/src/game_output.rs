@@ -130,9 +130,9 @@ pub fn native_setup(parent: &gtk::ApplicationWindow) {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.add_css_class("body");
     for message in [
-        "For games with built-in Tobii support running through Steam Proton.",
-        "Copy the launch option. In Steam, open the game’s Properties → General → Launch Options and paste it. If you already use launch options, put the new assignment before %command%.",
-        "Put Headway on the display used by the game. Use tracker, start output, then launch the game.",
+        "1. Copy the launch option below.",
+        "2. In Steam, open Properties → General → Launch Options for your game and paste the option. Keep existing options and add the assignment before %command%.",
+        "3. Move Headway to the game display. Select Start tracking, then launch the game.",
     ] {
         let label = crate::text(message, "muted");
         label.set_wrap(true);

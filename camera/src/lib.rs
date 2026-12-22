@@ -1,6 +1,6 @@
 //! Tobii Eye Tracker 5 in-band IR. See ATTRIBUTION.md for protocol sources.
 mod usb;
-pub use usb::{Camera, Image};
+pub use usb::{Camera, Eyes, Image};
 
 impl Image {
     /// Stretch the central 98% of intensities. Ignore isolated IR reflections.
@@ -44,4 +44,4 @@ mod face;
 pub use face::{Detector, Face};
 
 mod mesh;
-pub use mesh::{HeadPose, Spatial, Tracker};
+pub use mesh::{HeadPose, Spatial, Tracker, resample};

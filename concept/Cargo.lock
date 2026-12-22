@@ -461,6 +461,7 @@ dependencies = [
  "gtk4",
  "head-camera",
  "head-motion",
+ "ort",
 ]
 
 [[package]]
