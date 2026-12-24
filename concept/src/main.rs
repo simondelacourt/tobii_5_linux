@@ -8,6 +8,7 @@ mod infrared;
 mod live;
 mod motion;
 mod placement;
+mod support;
 use game_output::Mode;
 mod engine;
 use engine::Shared;
@@ -338,9 +339,12 @@ fn build_window(app: &gtk::Application, motion: Shared) {
     let trackir = gtk::CheckButton::with_label("TrackIR");
     let native = gtk::CheckButton::with_label("Native Tobii (experimental)");
     native.set_group(Some(&trackir));
+    let flight = gtk::CheckButton::with_label("FlightGear");
+    flight.set_group(Some(&trackir));
     match motion.lock().unwrap().mode {
         Mode::TrackIr => trackir.set_active(true),
         Mode::NativeTobii => native.set_active(true),
+        Mode::FlightGear => flight.set_active(true),
     }
     // Keep radio navigation out of the main window's focus chain. A
     // mode change requires opening the selector while output is stopped.
@@ -351,6 +355,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
     choices.add_css_class("output-choices");
     choices.append(&trackir);
     choices.append(&native);
+    choices.append(&flight);
     let menu = gtk::Popover::new();
     menu.set_child(Some(&choices));
     selector.set_popover(Some(&menu));
@@ -361,7 +366,16 @@ fn build_window(app: &gtk::Application, motion: Shared) {
     let native_setup = gtk::Button::with_label("Steam setup…");
     native_setup.set_halign(gtk::Align::Start);
     native_setup.set_visible(native.is_active());
-    games.set_visible(!native.is_active());
+    games.set_visible(trackir.is_active());
+    let flight_setup = gtk::Button::with_label("FlightGear setup…");
+    flight_setup.set_visible(flight.is_active());
+    let parent = win.downgrade();
+    flight_setup.connect_clicked(move |_| {
+        if let Some(win) = parent.upgrade() {
+            game_output::flight_setup(&win);
+        }
+    });
+    mode_controls.append(&flight_setup);
     mode_controls.append(&games);
     mode_controls.append(&native_setup);
     output_heading.append(&mode_controls);
@@ -373,9 +387,14 @@ fn build_window(app: &gtk::Application, motion: Shared) {
         }
     });
     let pause = gtk::ToggleButton::with_label("Pause");
-    for (button, mode) in [(&trackir, Mode::TrackIr), (&native, Mode::NativeTobii)] {
+    for (button, mode) in [
+        (&trackir, Mode::TrackIr),
+        (&native, Mode::NativeTobii),
+        (&flight, Mode::FlightGear),
+    ] {
         let motion = motion.clone();
         let setup = native_setup.clone();
+        let fg = flight_setup.clone();
         let games = game_setup.clone();
         let menu = menu.downgrade();
         let selector = selector.downgrade();
@@ -399,6 +418,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             }
             selector.set_label(mode.label());
             setup.set_visible(mode == Mode::NativeTobii);
+            fg.set_visible(mode == Mode::FlightGear);
             games.set_visible(mode == Mode::TrackIr);
             menu.popdown();
         });
@@ -444,7 +464,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
     device.append(&text("Centering", "heading"));
     let cockpit = cockpit::button(&win, &motion, &wake);
     tools.prepend(&cockpit);
-    let fallback = text("GPU unavailable · Using CPU", "muted");
+    let fallback = text("Using fallback processing · See diagnostics", "muted");
     fallback.set_visible(false);
     body.append(&fallback);
     let hint = text(
@@ -616,8 +636,10 @@ fn build_window(app: &gtk::Application, motion: Shared) {
         switches.push(toggle);
     }
     more.append(&direction);
-    let spatial = gtk::CheckButton::with_label("Head position and roll");
-    spatial.set_tooltip_text(Some("Experimental. Track leaning and head tilt. Use Recenter while facing forward. Requires the updated game receiver."));
+    let spatial = gtk::CheckButton::with_label("Cockpit lean");
+    spatial.set_tooltip_text(Some(
+        "Lean left, right, up or forward. Recenter while sitting comfortably.",
+    ));
     spatial.set_active(profiles.borrow().spatial);
     let spatial_profiles = profiles.clone();
     let message = status.clone();
@@ -629,7 +651,21 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             persist(&prefs, &message);
         }
     });
-    more.append(&spatial);
+    let rotation = gtk::CheckButton::with_label("Head roll");
+    rotation.set_active(profiles.borrow().roll);
+    let list = profiles.clone();
+    let message = status.clone();
+    rotation.connect_toggled(move |b| {
+        let mut prefs = list.borrow_mut();
+        prefs.roll = b.is_active();
+        if writable {
+            persist(&prefs, &message);
+        }
+    });
+    let axes = crate::row();
+    axes.append(&spatial);
+    axes.append(&rotation);
+    more.append(&axes);
     let spatial_status = text("", "muted");
     spatial_status.set_wrap(true);
     spatial_status.set_visible(false);
@@ -640,6 +676,8 @@ fn build_window(app: &gtk::Application, motion: Shared) {
     let (processing, lock_note) = processing::panel(changed.clone());
     options.append(&lock_note);
     options.append(&processing);
+    let (support_panel, support_status) = support::panel();
+    options.append(&support_panel);
     options.append(&device);
     let diagnostics = gtk::Expander::new(Some("Diagnostics"));
     diagnostics.set_child(Some(&copy_log));
@@ -777,7 +815,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             }
             let mode = m.mode;
             let result = match mode {
-                Mode::TrackIr => m.start_output(None),
+                Mode::TrackIr | Mode::FlightGear => m.start_output(None),
                 Mode::NativeTobii => (|| {
                     let win = parent
                         .upgrade()
@@ -844,6 +882,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
                 invert: profile.invert,
                 paused,
                 spatial: values.spatial,
+                roll: values.roll,
             };
             let live = m.live.is_some();
             let sending = m.sender.is_some();
@@ -851,7 +890,12 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             let (connected, was_connected) = (m.game_connected, m.was_connected);
             let error = m.error.clone();
             let label = m.label.clone();
-            let on_cpu = matches!(&m.live, Some(live::Live::Infrared(c))
+            let has_depth=matches!(&m.live,Some(live::Live::Infrared(c)) if c.lean.depth_available());
+            let support_message=match &m.live {
+                Some(live::Live::Infrared(c))=>c.support.as_ref().map(|s|s.status),
+                _=>None,
+            };
+            let fallback_active = matches!(&m.live, Some(live::Live::Infrared(c))
                 if c.fallback.load(std::sync::atomic::Ordering::Relaxed));
             let recenter = m.recenter_status();
             let (using_saved, centering, frame) = match &mut m.live {
@@ -870,11 +914,12 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             if last_session != Some((live, sending)) {
                 last_session = Some((live, sending));
                 processing_controls.set_sensitive(!live);
+                support_panel.set_sensitive(!live);
                 lock_note.set_visible(live);
                 lock_note.set_text(if sending {
-                    "Stop tracking to change processor or strategy."
+                    "Stop tracking to change processor, strategy or camera."
                 } else {
-                    "Stop the preview to change processor or strategy."
+                    "Stop the preview to change processor, strategy or camera."
                 });
                 if !sending && paused { pause.set_active(false); }
                 pause.set_visible(sending);
@@ -888,7 +933,11 @@ fn build_window(app: &gtk::Application, motion: Shared) {
                     tracking.set_label("Start tracking");
                 }
             }
-            fallback.set_visible(on_cpu);
+            if support_status.text()!=support_message.unwrap_or_default(){
+                support_status.set_text(support_message.unwrap_or_default());
+                support_status.set_visible(support_message.is_some());
+            }
+            fallback.set_visible(fallback_active);
             let camera = using_saved.is_some();
             let locked = sending || paused;
             if locked && menu.is_visible() {
@@ -899,6 +948,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
             let active = match mode {
                 Mode::TrackIr => &trackir,
                 Mode::NativeTobii => &native,
+                Mode::FlightGear=>&flight,
             };
             if !menu.is_visible() && !active.is_active() {
                 active.set_active(true);
@@ -907,6 +957,8 @@ fn build_window(app: &gtk::Application, motion: Shared) {
                 "Stop tracking to change how Headway connects."
             } else if paused {
                 "Resume tracking to change the connection."
+            } else if mode==Mode::FlightGear {
+                "Tobii only. Send directly to the FlightGear pilot view using the Headway add-on."
             } else if mode == Mode::TrackIr {
                 "For games with TrackIR support. Set up the receiver once per game."
             } else {
@@ -940,11 +992,13 @@ fn build_window(app: &gtk::Application, motion: Shared) {
                 center.set_label(name);
             }
             pause.set_sensitive(live);
-            spatial_status.set_visible(values.spatial);
-            if values.spatial {
+            spatial_status.set_visible(values.spatial || values.roll);
+            if values.spatial || values.roll {
                 let message = match extra {
                     Some((roll, [x, y, z])) => {
-                        format!("Roll {roll:.0}° · X {x:.0}  Y {y:.0}  Z {z:.0} mm (est.)")
+                        if values.spatial && !has_depth {
+                            format!("X {x:.0}  Y {y:.0} mm · Depth off (no eye reference) · Roll {roll:.0}°")
+                        }else {format!("Roll {roll:.0}° · X {x:.0}  Y {y:.0}  Z {z:.0} mm (est.)")}
                     }
                     None if !camera => {
                         "Use the Tobii camera to track leaning and tilt.".to_string()
@@ -1019,6 +1073,7 @@ fn build_window(app: &gtk::Application, motion: Shared) {
                     "Game not responding. Return to the game to resume tracking."
                 } else {
                     match mode {
+                        Mode::FlightGear => "Local UDP output on port 5548. FlightGear does not confirm receipt.",
                         Mode::TrackIr => "Launch your game. For first use, open Tracking → Set up game.",
                         Mode::NativeTobii => "Launch your game with the Native Tobii Steam option.",
                     }

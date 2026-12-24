@@ -1,7 +1,7 @@
 //! Three-dimensional face orientation from MediaPipe landmarks.
 //! Model and reference geometry provenance in ATTRIBUTION.md.
 use crate::{Detector, Face, Image};
-use ort::{session::Session, value::Tensor};
+use ort::{session::Session, value::TensorRef};
 use std::io::{self, Error};
 
 const SIDE: usize = 192;
@@ -45,6 +45,8 @@ pub struct Tracker {
     accelerator: Option<MeshRunner>,
     detector: Detector,
     mesh: Session,
+    pixels: Vec<f32>,
+    fast: bool,
     region: FaceRegion,
 }
 
@@ -59,6 +61,8 @@ impl Tracker {
             .map_err(Error::other)?;
         Ok(Self {
             accelerator: None,
+            fast: false,
+            pixels: Vec::new(),
             detector,
             mesh,
             region: FaceRegion::default(),
@@ -83,6 +87,49 @@ impl Tracker {
 
     /// The actual accepted crop, including any fallback, for matched comparisons.
     pub fn pose_with_crop(&mut self, frame: &Image) -> io::Result<Option<(HeadPose, [f32; 3])>> {
+        self.pose_with_crop_hook(frame, |_| {})
+    }
+
+    /// Reuse a recently verified crop on stable frames. Landmark detection
+    /// and confidence checks still run on every frame.
+    pub fn set_fast_tracking(&mut self, enabled: bool) {
+        self.fast = enabled;
+        self.region.anchor = None;
+    }
+
+    /// Start a second estimator before the first mesh fit. If recovery changes
+    /// the crop, the caller must discard that speculative estimator result.
+    pub fn pose_with_crop_hook(
+        &mut self,
+        frame: &Image,
+        before_fit: impl FnMut([f32; 3]),
+    ) -> io::Result<Option<(HeadPose, [f32; 3])>> {
+        let mut before_fit = Some(before_fit);
+        let mut fit = |this: &mut Self, region| {
+            if let Some(mut hook) = before_fit.take() {
+                hook(region);
+            }
+            this.fit_region(frame, region)
+        };
+        let dims = [frame.width, frame.height];
+        let mut tried = None;
+        if let Some(mut anchor) = self.region.anchor.take()
+            && !self.region.baseline
+            && anchor.usable(dims)
+        {
+            let pose = fit(self, anchor.crop)?;
+            if let Some(pose) = pose
+                && anchor.stable(pose)
+            {
+                anchor.remaining -= 1;
+                self.region.anchor = Some(anchor);
+                return Ok(Some((pose, anchor.crop)));
+            }
+            // Detect again on this very frame. If YuNet selects the same
+            // crop, reuse the fit (or its failure) rather than repeating it.
+            tried = Some((anchor.crop, pose));
+        }
+
         let detected = self
             .detector
             .detect(frame)?
@@ -90,11 +137,30 @@ impl Tracker {
             .as_ref()
             .and_then(crop);
         let mut region = std::mem::take(&mut self.region);
-        let result = region.track(detected, |region| {
-            Ok(self.fit_region(frame, region)?.map(|pose| (pose, region)))
+        let result = region.track(detected, |r| {
+            let pose = match tried {
+                Some((previous, pose)) if previous == r => pose,
+                _ => fit(self, r)?,
+            };
+            Ok(pose.map(|p| (p, r)))
         });
         self.region = region;
-        result
+        let result = result?;
+        if self.fast
+            && !self.region.baseline
+            && detected.is_some()
+            && let Some((pose, accepted)) = result
+            && self.region.last_good == Some(accepted)
+            && let Some(spatial) = pose.spatial
+        {
+            self.region.anchor = Some(Anchor::new(accepted, spatial, dims));
+        }
+        Ok(result)
+    }
+
+    /// WHENet expects planar intensities in [0,255].
+    pub fn resample_when_into(frame: &Image, region: [f32; 3], size: usize, pixels: &mut Vec<f32>) {
+        resample_into::<false>(frame, region, size, pixels);
     }
 
     /// Diagnostic control for a stationary subject. Lock the first successful
@@ -117,14 +183,15 @@ impl Tracker {
 
     /// Fit a previously selected crop for offline model evaluation.
     pub fn fit_region(&mut self, frame: &Image, region: [f32; 3]) -> io::Result<Option<HeadPose>> {
-        let pixels = resample(frame, region, SIDE);
+        resample_into::<true>(frame, region, SIDE, &mut self.pixels);
         if let Some(run) = &mut self.accelerator {
-            if let Some((xyz, score)) = run(&pixels) {
+            if let Some((xyz, score)) = run(&self.pixels) {
                 return Ok(Self::decode(frame, region, &xyz, score));
             }
             self.accelerator = None;
         }
-        let input = Tensor::from_array(([1, 3, SIDE, SIDE], pixels)).map_err(Error::other)?;
+        let input = TensorRef::from_array_view(([1, 3, SIDE, SIDE], self.pixels.as_slice()))
+            .map_err(Error::other)?;
         let results = self.mesh.run(ort::inputs![input]).map_err(Error::other)?;
         let (_, score) = results[1]
             .try_extract_tensor::<f32>()
@@ -150,8 +217,48 @@ impl Tracker {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Anchor {
+    crop: [f32; 3],
+    spatial: Spatial,
+    dimensions: [usize; 2],
+    verified: std::time::Instant,
+    remaining: u8,
+}
+
+impl Anchor {
+    fn new(crop: [f32; 3], spatial: Spatial, dimensions: [usize; 2]) -> Self {
+        Self {
+            crop,
+            spatial,
+            dimensions,
+            verified: std::time::Instant::now(),
+            remaining: 3,
+        }
+    }
+
+    fn usable(self, dimensions: [usize; 2]) -> bool {
+        self.remaining > 0
+            && self.dimensions == dimensions
+            && self.verified.elapsed() < std::time::Duration::from_millis(120)
+    }
+
+    fn stable(self, pose: HeadPose) -> bool {
+        let Some(now) = pose.spatial else {
+            return false;
+        };
+        let [x, y] = now.origin;
+        let [u, v] = self.spatial.origin;
+        // Compare with the last detector-verified frame, never with the
+        // previous estimate. Small cumulative leans must trigger a new crop.
+        (x - u).hypot(y - v) < 0.03 * f64::from(self.crop[2])
+            && (now.pixels_per_mm / self.spatial.pixels_per_mm - 1.).abs() < 0.06
+    }
+}
+
 #[derive(Default)]
 struct FaceRegion {
+    anchor: Option<Anchor>,
     last_good: Option<[f32; 3]>,
     misses: u8,
     baseline: bool,
@@ -230,27 +337,38 @@ fn crop(face: &Face) -> Option<[f32; 3]> {
 }
 
 /// Square, planar RGB crop in [0,1] with identical channels for infrared.
-pub fn resample(frame: &Image, [x, y, side]: [f32; 3], size: usize) -> Vec<f32> {
-    let mut pixels = vec![0.; size * size * 3];
+pub fn resample(frame: &Image, region: [f32; 3], size: usize) -> Vec<f32> {
+    let mut pixels = Vec::new();
+    resample_into::<true>(frame, region, size, &mut pixels);
+    pixels
+}
+
+fn resample_into<const NORMALIZE: bool>(
+    frame: &Image,
+    [x, y, side]: [f32; 3],
+    size: usize,
+    pixels: &mut Vec<f32>,
+) {
+    pixels.resize(size * size * 3, 0.);
     let coord = |i: usize, center: f32, limit: usize| {
         let f =
             (center + ((i as f32 + 0.5) / size as f32 - 0.5) * side).clamp(0., (limit - 1) as f32);
         (f as usize, (f as usize + 1).min(limit - 1), f.fract())
     };
+    let horizontal: Vec<_> = (0..size).map(|i| coord(i, x, frame.width)).collect();
     for j in 0..size {
         let (top, bottom, v) = coord(j, y, frame.height);
-        for i in 0..size {
-            let (left, right, u) = coord(i, x, frame.width);
+        for (i, &(left, right, u)) in horizontal.iter().enumerate() {
             let row = |k| {
                 let p = &frame.pixels[k * frame.stride..];
                 p[left] as f32 * (1. - u) + p[right] as f32 * u
             };
-            pixels[j * size + i] = (row(top) * (1. - v) + row(bottom) * v) / 255.;
+            let value = row(top) * (1. - v) + row(bottom) * v;
+            pixels[j * size + i] = if NORMALIZE { value / 255. } else { value };
         }
     }
     pixels.copy_within(0..size * size, size * size);
     pixels.copy_within(0..size * size, 2 * size * size);
-    pixels
 }
 
 // Symmetric face points excluding eyelids, lips and movable jaw.
@@ -486,8 +604,31 @@ fn no_pose_on_blank_input() {
     };
     let mut tracker = Tracker::new().unwrap();
     assert!(tracker.direction(&image).unwrap().is_none());
-    tracker.region.last_good = Some([140., 140., 200.]);
-    for _ in 0..4 {
+    let crop = [140., 140., 200.];
+    tracker.set_fast_tracking(true);
+    tracker.region.last_good = Some(crop);
+    tracker.region.anchor = Some(Anchor::new(
+        crop,
+        Spatial {
+            origin: [0., 0.],
+            roll: 0.,
+            pixels_per_mm: 1.,
+        },
+        [280; 2],
+    ));
+    let mut hooks = Vec::new();
+    assert!(
+        tracker
+            .pose_with_crop_hook(&image, |r| hooks.push(r))
+            .unwrap()
+            .is_none()
+    );
+    // A failed cached fit triggers detection and a wider retry immediately.
+    // The speculative worker only sees the initial crop.
+    assert_eq!(hooks, [crop]);
+    assert!(tracker.region.anchor.is_none());
+    assert_eq!(tracker.region.misses, 1);
+    for _ in 1..4 {
         assert!(tracker.direction(&image).unwrap().is_none());
     }
     assert!(tracker.region.last_good.is_none());
@@ -518,5 +659,60 @@ fn crop_damps_noise_follows_leans_and_retries_current_detection() {
                 .unwrap(),
             Some(raw)
         );
+    }
+}
+
+#[test]
+fn crop_reuse_is_bounded_and_follows_leans_in_both_directions() {
+    let pose = |x, scale| HeadPose {
+        angles: [0., 0.],
+        spatial: Some(Spatial {
+            origin: [x, 0.],
+            pixels_per_mm: scale,
+            roll: 0.,
+        }),
+        eyes: [[0.; 2]; 2],
+    };
+    let dims = [280; 2];
+    let mut anchor = Anchor::new([140., 140., 200.], pose(0., 1.).spatial.unwrap(), dims);
+    assert!(anchor.usable(dims));
+    assert!(!anchor.usable([320, 240]));
+    for sign in [-1., 1.] {
+        assert!(anchor.stable(pose(sign * 3., 1.)));
+        assert!(!anchor.stable(pose(sign * 7., 1.)));
+        assert!(!anchor.stable(pose(0., 1. + sign * 0.07)));
+    }
+    assert!(!anchor.stable(HeadPose {
+        spatial: None,
+        ..pose(0., 1.)
+    }));
+    anchor.remaining = 0;
+    assert!(!anchor.usable(dims));
+    anchor.remaining = 1;
+    anchor.verified -= std::time::Duration::from_secs(1);
+    assert!(!anchor.usable(dims));
+}
+
+#[test]
+fn resampling_preserves_padding_edges_channels_and_intensity() {
+    let mut frame = Image {
+        width: 2,
+        height: 2,
+        stride: 3,
+        pixels: vec![0, 20, 255, 100, 120, 255],
+    };
+    let mut when = Vec::new();
+    for shift in [0u8, 5] {
+        let region = [0.5, 0.5, 3.];
+        let mesh = resample(&frame, region, 3);
+        Tracker::resample_when_into(&frame, region, 3, &mut when);
+        let expected = [0., 10., 20., 50., 60., 70., 100., 110., 120.];
+        for i in 0..27 {
+            assert_eq!(when[i], expected[i % 9] + f32::from(shift));
+            assert_eq!(mesh[i], when[i] / 255.);
+        }
+        for p in &mut frame.pixels {
+            *p = p.saturating_add(5u8);
+        }
     }
 }

@@ -8,6 +8,9 @@ use std::{
 #[derive(Default)]
 pub struct Lean {
     samples: VecDeque<Spatial>,
+    rotations: VecDeque<[f64; 2]>,
+    rotation_center: [f64; 2],
+    held: [f64; 4],
     last: Option<Instant>,
     center: Option<Spatial>,
     eyes: VecDeque<Option<[f64; 3]>>,
@@ -32,21 +35,24 @@ fn eye_position(eyes: Eyes) -> Option<[f64; 3]> {
 }
 
 impl Lean {
-    pub fn observe(&mut self, at: Instant, point: Spatial, chip: Option<Eyes>) {
+    pub fn observe(&mut self, at: Instant, point: Spatial, chip: Option<Eyes>, angles: [f64; 2]) {
         if self
             .last
             .is_some_and(|last| at.saturating_duration_since(last) > Duration::from_millis(140))
         {
             self.samples.clear();
+            self.rotations.clear();
             self.eyes.clear();
         }
         self.last = Some(at);
         self.samples.push_back(point);
+        self.rotations.push_back(angles);
         let pair = chip.and_then(eye_position);
 
         self.eyes.push_back(pair);
         if self.samples.len() > 11 {
             self.samples.pop_front();
+            self.rotations.pop_front();
             self.eyes.pop_front();
         }
         if self.center.is_none() && self.samples.len() == 11 {
@@ -56,6 +62,7 @@ impl Lean {
 
     pub fn recenter(&mut self) {
         if self.samples.len() >= 5 {
+            self.rotation_center = std::array::from_fn(|i| self.rotation_median(i, 11));
             self.center = Some(Spatial {
                 roll: self.middle(|p| p.roll),
                 origin: std::array::from_fn(|i| self.middle(|p| p.origin[i])),
@@ -74,6 +81,17 @@ impl Lean {
             .flatten()
             .and_then(|_| self.eye_median(5, 11));
         self.output = [0.; 4];
+        self.held = [0.; 4];
+    }
+
+    fn rotation_median(&self, axis: usize, count: usize) -> f64 {
+        let n = self.rotations.len().min(count);
+        let mut values = [0.; 11];
+        for (v, p) in values.iter_mut().zip(self.rotations.iter().rev().take(n)) {
+            *v = p[axis];
+        }
+        values[..n].sort_unstable_by(f64::total_cmp);
+        values[n / 2]
     }
 
     fn eye_median(&self, minimum: usize, window: usize) -> Option<[f64; 3]> {
@@ -109,6 +127,7 @@ impl Lean {
         let age = now.saturating_duration_since(last);
         if age >= Duration::from_millis(550) {
             self.output = [0.; 4];
+            self.held = [0.; 4];
             return;
         }
         let mut goal = [0.; 4];
@@ -129,10 +148,29 @@ impl Lean {
             if trusted.is_some() {
                 self.last_trusted = Some(last);
             }
+            // The face and eyes move around the neck during a turn. Allow
+            // more motion within neutral instead of subtracting a predicted
+            // displacement (which could invent an opposite lean). Match the
+            // translation median window so a turn and its return stay aligned.
+            let turn = (self.rotation_median(0, 5) - self.rotation_center[0])
+                .abs()
+                .min(1.4);
+            let nod = (self.rotation_median(1, 5) - self.rotation_center[1])
+                .abs()
+                .min(1.);
+            let zones = [
+                2. + 18. * turn.sin(),
+                7. + 98. * turn.sin(),
+                8. + 85. * nod.sin(),
+                18. + 105. * (1. - turn.cos()) + 190. * nod.sin(),
+            ];
             for i in 0..4 {
                 let mut axis = rows.map(|row| row[i]);
                 axis.sort_unstable_by(f64::total_cmp);
                 let value = match (i, self.eye_center, trusted) {
+                    // Face scale changed more during a nod than a forward
+                    // lean in the guided test. Only use measured eye depth.
+                    (3, None, _) => 0.,
                     (0, _, _) | (_, None, _) => axis[2],
                     (_, Some(origin), Some(current)) => current[i - 1] - origin[i - 1],
                     (_, Some(_), None) => {
@@ -145,15 +183,33 @@ impl Lean {
                         continue;
                     }
                 };
-                let zone = [1.5, 5., 5., 15.][i];
+                let zone = zones[i];
                 let limit = [45., 250., 200., 300.][i];
-                goal[i] = (value.abs() - zone).clamp(0., limit).copysign(value);
+                // Recover the neutral allowance progressively on deliberate
+                // leans, without amplifying motion close to the threshold.
+                let base = [2., 7., 8., 18.][i];
+                let excess = (value.abs() - zone).max(0.);
+                let restored = base * (excess / (3. * base)).min(1.).powi(2);
+                let target = (excess + restored).min(limit).copysign(value);
+                // Suppress tiny reversals away from center too. Always release
+                // completely at neutral and preserve the full travel limit.
+                let band = [0.6, 2., 2., 5.][i];
+                self.held[i] = if target == 0. {
+                    0.
+                } else {
+                    self.held[i].clamp(target - band, target + band)
+                };
+                goal[i] = self.held[i];
             }
         }
         for (i, (value, target)) in self.output.iter_mut().zip(goal).enumerate() {
             let tau = if i == 3 { 0.15 } else { 0.085 };
             *value += (target - *value) * (1. - (-dt / tau).exp());
         }
+    }
+
+    pub fn depth_available(&self) -> bool {
+        self.eye_center.is_some()
     }
 
     pub fn pose(&self) -> Option<(f32, [f32; 3])> {
@@ -179,22 +235,22 @@ fn centers_filters_spikes_and_recovers_without_changing_reference() {
     };
     for i in 0..14 {
         now += Duration::from_millis(30);
-        lean.observe(now, if i == 12 { moved } else { center }, None);
+        lean.observe(now, if i == 12 { moved } else { center }, None, [0.; 2]);
         lean.update(now, 0.03);
     }
     assert_eq!(lean.pose(), Some((0., [0.; 3])));
     for _ in 0..25 {
         now += Duration::from_millis(30);
-        lean.observe(now, moved, None);
+        lean.observe(now, moved, None, [0.; 2]);
         lean.update(now, 0.03);
     }
     let (roll, [x, y, z]) = lean.pose().unwrap();
-    assert!(roll > 9. && x > 44. && y > 19. && z < -80.);
+    assert!(roll > 9. && x > 44. && y > 19. && z == 0.);
     lean.update(now + Duration::from_millis(560), 0.03);
     assert_eq!(lean.pose(), Some((0., [0.; 3])));
     for _ in 0..15 {
         now += Duration::from_millis(80);
-        lean.observe(now, moved, None);
+        lean.observe(now, moved, None, [0.; 2]);
         lean.update(now, 0.03);
     }
     assert!(lean.pose().unwrap().0 > 8.);
@@ -226,6 +282,7 @@ fn eye_position_rejects_bad_pairs_and_separates_nods_from_leans() {
                 pixels_per_mm: scale,
             },
             chip,
+            [0.; 2],
         );
         lean.update(now, 0.03);
     };
@@ -263,5 +320,35 @@ impl Lean {
         let mesh = self.samples.back()?.relative_to(self.center?);
         let eyes = self.eyes.back().copied().flatten();
         Some((mesh, eyes, self.eye_center.is_some()))
+    }
+}
+
+#[test]
+fn turns_and_nods_do_not_slide_the_seat_but_deliberate_lean_survives() {
+    fn hold(angles: [f64; 2], x: f64, y: f64, z: f64) -> [f32; 3] {
+        let mut lean = Lean::default();
+        let start = Instant::now();
+        for i in 0..55 {
+            let at = start + Duration::from_millis(i * 30);
+            let scale = if i < 15 { 1. } else { 600. / (600. + z) };
+            let point = Spatial {
+                roll: 0.,
+                origin: if i < 15 {
+                    [0., 0.]
+                } else {
+                    [x * scale, -y * scale]
+                },
+                pixels_per_mm: scale,
+            };
+            lean.observe(at, point, None, if i < 15 { [0.; 2] } else { angles });
+            lean.update(at, 0.03);
+        }
+        lean.pose().unwrap().1
+    }
+    for sign in [-1., 1.] {
+        assert_eq!(hold([sign * 0.52, 0.], -sign * 53.5, -5., 1.3), [0.; 3]);
+        assert_eq!(hold([0., sign * 0.18], 1.3, 10.6, 49.7), [0.; 3]);
+        let moved = hold([0., 0.], sign * 50., sign * 40., -90.);
+        assert!(moved[0] * sign as f32 > 38. && moved[1] * sign as f32 > 28. && moved[2] == 0.);
     }
 }

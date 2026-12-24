@@ -120,6 +120,18 @@ fn layout_and_profiles() {
     };
     assert_eq!(pages.visible_child_name().as_deref(), Some("tracking"));
     visit("settings");
+    // Inject only a picker entry. Never request portal access in the layout test.
+    let camera = find::<gtk::ComboBoxText>(&win);
+    assert_eq!(camera.active_id().as_deref(), Some("off"));
+    let key = "test-node\tOBSBOT Meet 2";
+    camera.append(Some(key), "OBSBOT Meet 2");
+    assert!(camera.set_active_id(Some(key)));
+    settle();
+    check_width(&win);
+    let (reopened, _) = support::panel();
+    let saved = find::<gtk::ComboBoxText>(&reopened);
+    assert_eq!(saved.active_id().as_deref(), Some(key));
+    assert!(camera.set_active_id(Some("off")));
     let options = win.clone();
     let dual = children(options.as_ref())
         .into_iter()
@@ -584,7 +596,8 @@ fn check_live_output(win: &gtk::Window, port: u16) {
             .find(|t| t.label().as_deref() == Some(label))
             .unwrap()
     };
-    let spatial = toggle("Head position and roll");
+    let spatial = toggle("Cockpit lean");
+    assert!(!toggle("Head roll").is_active());
     assert!(!spatial.is_active());
     spatial.set_active(true);
     send(20., -10.);
@@ -652,6 +665,17 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         };
         let selector: gtk::MenuButton = find(win);
         assert!(selector.is_sensitive());
+        selector.popup();
+        settle();
+        let flight = toggle("FlightGear");
+        flight.set_active(true);
+        settle();
+        assert!(game_output::Mode::load() == Mode::FlightGear);
+        assert_eq!(selector.label().as_deref(), Some("FlightGear"));
+        selector.popup();
+        settle();
+        toggle("TrackIR").set_active(true);
+        settle();
         selector.popup();
         settle();
         let native = toggle("Native Tobii (experimental)");
@@ -759,7 +783,9 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         assert!(log.contains(
             "mode_changed source=radio from=native-tobii to=trackir output_active=false"
         ));
-        assert_eq!(log.matches("mode_changed ").count(), 2);
+        assert!(log.contains("mode_changed source=radio from=trackir to=flightgear"));
+        assert!(log.contains("mode_changed source=radio from=flightgear to=trackir"));
+        assert_eq!(log.matches("mode_changed ").count(), 4);
         assert!(log.contains("pause_changed paused=true mode=native-tobii output_active=true"));
         assert!(log.contains("pause_changed paused=false mode=native-tobii output_active=true"));
         assert!(log.contains("output_stopped mode=native-tobii reason=stop-button"));

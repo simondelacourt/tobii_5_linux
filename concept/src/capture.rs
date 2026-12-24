@@ -97,6 +97,7 @@ impl Recenter {
 }
 
 pub struct Capture {
+    pub support: Option<crate::support::Support>,
     pub recenter: Recenter,
     pub fallback: Arc<std::sync::atomic::AtomicBool>,
     pub lean: crate::spatial::Lean,
@@ -118,8 +119,16 @@ pub struct Capture {
 impl Capture {
     const CENTER_FRAMES: usize = 12;
 
+    #[cfg(test)]
     pub fn start(wake: std::thread::Thread) -> io::Result<Self> {
-        let capture = Self::new(Calibration::enabled());
+        Self::open(wake, false)
+    }
+
+    pub fn open(wake: std::thread::Thread, support_camera: bool) -> io::Result<Self> {
+        let mut capture = Self::new(Calibration::enabled());
+        if support_camera {
+            capture.support = crate::support::Support::start();
+        }
         let fallback = capture.fallback.clone();
         let settings = crate::processing::Settings::load();
         let worker = Arc::downgrade(&capture.inbox);
@@ -211,6 +220,7 @@ impl Capture {
 
     fn new(saved: Option<Calibration>) -> Self {
         Self {
+            support: None,
             recenter: Recenter::Idle,
             fallback: Default::default(),
             lean: Default::default(),
@@ -360,8 +370,9 @@ impl Capture {
                 frame.skipped,
             );
             if frame.at.elapsed() < Duration::from_millis(140) {
-                if let Some(point) = frame.spatial {
-                    self.lean.observe(frame.at, point, frame.preview.chip);
+                if let (Some(point), Some(angles)) = (frame.spatial, frame.signal) {
+                    self.lean
+                        .observe(frame.at, point, frame.preview.chip, angles);
                 }
                 self.preview = Some(frame.preview);
                 self.face_visible = frame.signal.is_some();
@@ -381,6 +392,9 @@ impl Capture {
                         frame.at.duration_since(*at) > Duration::from_millis(120)
                     }) {
                         self.history.clear();
+                    }
+                    if let Some(support) = &mut self.support {
+                        support.observe(frame.at, signal);
                     }
                     self.history.push_back((frame.at, signal));
                     fresh = true;
@@ -449,12 +463,13 @@ impl Capture {
         let target = if lost {
             [0.; 2]
         } else {
-            let mut recent = self
-                .history
-                .iter()
-                .rev()
-                .take(7)
-                .map(|(_, raw)| self.calibration.tracking_map(*raw));
+            let mut recent = self.history.iter().rev().take(7).map(|&(at, raw)| {
+                let assisted = self
+                    .support
+                    .as_ref()
+                    .map_or(raw, |camera| camera.apply(at, raw));
+                self.calibration.tracking_map(assisted)
+            });
             let (Some(a), Some(b), Some(c)) = (recent.next(), recent.next(), recent.next()) else {
                 return Ok(Some(self.smooth));
             };
@@ -530,7 +545,12 @@ fn glance_yaw(newest: f64, middle: f64, oldest: f64, dt: f64) -> (f64, f64, f64)
     let step = first.abs().min(second.abs());
     // Let a slowing turn reach its endpoint. A large first step must
     // still be confirmed by a second step in the same direction.
-    let strength = ((first.abs().min(2. * second.abs()) - 0.075) / 0.09).clamp(0., 1.);
+    // A turn may begin partway through the first frame. Use the mean
+    // step for an accelerating turn, capped by the smaller increment so
+    // an isolated spike after ordinary noise cannot unlock fast movement.
+    let mean = (first.abs() + second.abs()) * 0.5;
+    let evidence = first.abs().max(mean).min(2. * step);
+    let strength = ((evidence - 0.075) / 0.09).clamp(0., 1.);
     let weight = strength * strength * (3. - 2. * strength);
     let advance = second.abs().min(1.25 * first.abs());
     // The short lead is output-only. Never integrate it into the next estimate.
@@ -829,6 +849,23 @@ mod tests {
     }
 
     #[test]
+    fn small_movements_and_a_spike_after_noise_do_not_trigger_glance() {
+        let dt = Duration::from_millis(30);
+        for sign in [-1., 1.] {
+            let mut c = Capture::simulated(None);
+            for _ in 0..15 {
+                c.inject(Some([0.; 2]), dt);
+            }
+            // Small sustained movement, a held glance with sub-degree noise,
+            // then a one-frame excursion in the same direction as that noise.
+            for degrees in [0.4_f64, 1.0, 1.9, 2.4, 2.1, 2.3, 2.8, 17.0, 2.8, 2.2, 2.0] {
+                c.inject(Some([sign * degrees.to_radians(), 0.]), dt);
+                assert_eq!((c.glance, c.lead), (0., 0.), "yaw {degrees}");
+            }
+        }
+    }
+
+    #[test]
     fn rejects_one_frame_spikes_on_both_axes() {
         let mut c = Capture::new(Some(Calibration::default()));
         for value in [0., 0., 0., 1., 0., 0., -1., 0., 0.] {
@@ -889,3 +926,6 @@ mod tests {
         assert!(current < -0.48, "turn reached {current}");
     }
 }
+
+#[cfg(test)]
+mod benchmark;

@@ -9,6 +9,7 @@ pub enum Mode {
     #[default]
     TrackIr,
     NativeTobii,
+    FlightGear,
 }
 
 impl Mode {
@@ -16,6 +17,7 @@ impl Mode {
         match self {
             Self::TrackIr => "TrackIR",
             Self::NativeTobii => "Native Tobii",
+            Self::FlightGear => "FlightGear",
         }
     }
 
@@ -23,6 +25,7 @@ impl Mode {
         match self {
             Self::TrackIr => "trackir",
             Self::NativeTobii => "native-tobii",
+            Self::FlightGear => "flightgear",
         }
     }
 
@@ -33,6 +36,7 @@ impl Mode {
     pub fn load() -> Self {
         match fs::read_to_string(Self::path()).as_deref() {
             Ok("native-tobii\n") => Self::NativeTobii,
+            Ok("flightgear\n") => Self::FlightGear,
             _ => Self::TrackIr,
         }
     }
@@ -45,6 +49,7 @@ impl Mode {
             match self {
                 Self::TrackIr => "trackir\n",
                 Self::NativeTobii => "native-tobii\n",
+                Self::FlightGear => "flightgear\n",
             },
         )
     }
@@ -158,6 +163,106 @@ pub fn native_setup(parent: &gtk::ApplicationWindow) {
     });
     dialog.set_child(Some(&body));
     dialog.present();
+}
+
+fn export_flightgear(base: &Path) -> io::Result<()> {
+    let dir = base.join("Headway");
+    // Never overwrite an existing add-on.
+    fs::create_dir(&dir)?;
+    fs::create_dir_all(dir.join("FGData/Protocol"))?;
+    for (name, data) in [
+        (
+            "addon-metadata.xml",
+            include_str!("../../flightgear/Headway/addon-metadata.xml"),
+        ),
+        (
+            "addon-main.nas",
+            include_str!("../../flightgear/Headway/addon-main.nas"),
+        ),
+        (
+            "FGData/Protocol/headway.xml",
+            include_str!("../../flightgear/Headway/FGData/Protocol/headway.xml"),
+        ),
+    ] {
+        fs::write(dir.join(name), data)?;
+    }
+    Ok(())
+}
+
+pub fn flight_setup(parent: &gtk::ApplicationWindow) {
+    let win = gtk::Window::builder()
+        .title("FlightGear setup")
+        .transient_for(parent)
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(455)
+        .build();
+    win.set_titlebar(Some(&gtk::HeaderBar::new()));
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.add_css_class("body");
+    for message in [
+        "1. Export the Headway folder somewhere FlightGear can read. In the FlightGear launcher, add that folder under Add-ons.",
+        "2. Paste this line into Settings → Additional Settings and start a flight.",
+    ] {
+        let l = crate::text(message, "muted");
+        l.set_wrap(true);
+        l.set_max_width_chars(50);
+        body.append(&l);
+    }
+    let option = crate::text(
+        "--generic=socket,in,120,127.0.0.1,5548,udp,headway",
+        "heading",
+    );
+    option.set_selectable(true);
+    option.set_wrap(true);
+    option.set_wrap_mode(gtk::pango::WrapMode::Char);
+    body.append(&option);
+    let info = crate::text(
+        "3. In Headway, enable Cockpit lean in Movement, start tracking and recenter in the pilot seat.",
+        "muted",
+    );
+    info.set_wrap(true);
+    info.set_max_width_chars(50);
+    body.append(&info);
+    let export = gtk::Button::with_label("Export add-on…");
+    body.append(&export);
+    let result = crate::text("", "muted");
+    result.set_wrap(true);
+    result.set_max_width_chars(50);
+    body.append(&result);
+    let parent = win.downgrade();
+    export.connect_clicked(move |_| {
+        let Some(parent) = parent.upgrade() else {
+            return;
+        };
+        let dialog = gtk::FileChooserNative::new(
+            Some("Choose a parent folder for Headway"),
+            Some(&parent),
+            gtk::FileChooserAction::SelectFolder,
+            Some("Export"),
+            Some("Cancel"),
+        );
+        let result = result.clone();
+        dialog.connect_response(move |d, response| {
+            if response == gtk::ResponseType::Accept {
+                let exported = d
+                    .file()
+                    .and_then(|f| f.path())
+                    .ok_or_else(|| io::Error::other("Choose a local folder"))
+                    .and_then(|path| export_flightgear(&path));
+                match exported {
+                    Ok(()) => {
+                        result.set_text("Exported Headway. Select this new folder in FlightGear.")
+                    }
+                    Err(e) => result.set_text(&format!("Export failed. {e}")),
+                }
+            }
+            d.destroy();
+        });
+        dialog.show();
+    });
+    win.set_child(Some(&body));
+    win.present();
 }
 
 #[cfg(test)]

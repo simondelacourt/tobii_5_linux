@@ -28,7 +28,7 @@ fn replay(values: [f64; 5], mode: Mode, sign: f64, phase: u64) -> [u64; 5] {
         for offset in [0, 16] {
             let at = start + Duration::from_millis(ms + offset);
             let goal = turn.camera(map(x), smoothing, at, capture.glance);
-            let ratio = sign * response.infrared(goal, smoothing, at).yaw / full;
+            let ratio = sign * response.infrared(goal, smoothing, at, capture.glance).yaw / full;
             peak = peak.max(ratio);
             assert!(ratio.is_finite());
             let elapsed = (ms + offset).saturating_sub(600);
@@ -58,6 +58,47 @@ fn glance_is_symmetric() {
                 times[2] < 270 && times[3] < 270 && times[4] <= 160,
                 "{times:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn confirmed_turns_reach_the_target_quickly_with_limited_overshoot() {
+    // At 33 Hz a 15° turn starts anywhere within the first camera frame.
+    // Test the full sweep of onset phases, including a partial first step.
+    let values = [61., 38., 2., 42., 32.];
+    let runs: Vec<_> = (0..30)
+        .map(|phase| replay(values, Mode::NativeTobii, 1., phase))
+        .collect();
+    for (i, limit) in [60, 88, 126, 124].into_iter().enumerate() {
+        let mut times: Vec<_> = runs.iter().map(|r| r[i]).collect();
+        times.sort_unstable();
+        assert!(times[15] <= limit, "metric {i}: {times:?}");
+    }
+    assert!(runs.iter().all(|r| r[4] <= 80));
+}
+
+#[test]
+fn quick_turns_leave_pitch_and_ordinary_yaw_smoothing_unchanged() {
+    let mut control = Response::default();
+    let mut adaptive = Response::default();
+    let mut now = Instant::now();
+    for (i, value) in [0.1, 0.3, -0.2, 0.4, 12., 22., 22., 21.]
+        .into_iter()
+        .enumerate()
+    {
+        now += Duration::from_millis(15);
+        let goal = Pose {
+            yaw: value,
+            pitch: -value,
+        };
+        let reference = control.infrared(goal, 32., now, 0.);
+        let fast = adaptive.infrared(goal, 32., now, if (4..=5).contains(&i) { 1. } else { 0. });
+        assert_eq!(fast.pitch, reference.pitch);
+        if i < 4 {
+            assert_eq!(fast.yaw, reference.yaw);
+        } else if i <= 5 {
+            assert!(fast.yaw > reference.yaw && fast.yaw <= value);
         }
     }
 }

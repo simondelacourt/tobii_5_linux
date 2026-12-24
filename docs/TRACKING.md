@@ -72,6 +72,33 @@ Each axis reports standard deviation over the full interval, variation between o
 
 EyeChip positions use the latest preceding message within 50 ms of host receipt. Two valid eyes are required. The midpoint measures translation and cannot establish pitch independently. IR eyelid centers are measured in image pixels. Raw angles are mesh estimates in degrees, stabilized values are percentages of normalized travel, and output angles are commands sent to a local receiver. A larger output angle does not establish a larger physical movement.
 
+### Frame processing latency
+
+Headway runs fresh landmark inference on every primary frame. During a stable fit it can reuse the crop for up to three subsequent frames, for at most 120 ms. Loss of confidence or significant displacement triggers detection again on the same frame. The support camera still uses full detection.
+
+With **Face mesh + WHENet**, the pitch worker starts before the mesh fit. Both estimates must describe the same frame and accepted crop. A changed crop discards the preliminary pitch result. The integrated GPU runs the mesh while the CPU handles WHENet. Selecting a discrete GPU runs both models on it. If WHENet fails on the GPU, Headway retries on the CPU. If that fails too, tracking continues with mesh alone.
+
+Every 300 frames, `pipeline_us` records the mean, p50, p95, p99 and peak time from host frame receipt through the output tick in microseconds. A tick can complete even if no packet is sent. A low processing time alone does not measure motion-to-display latency.
+
+For a camera-free comparison use the [scikit-image astronaut fixture](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut). With the local hybrid model and runtime paths configured as described below, select the hybrid strategy and run from the project root.
+
+```sh
+export HEADWAY_TEST_PORTRAIT=/path/to/astronaut.png
+cargo test --release --locked --manifest-path concept/Cargo.toml compare_frame_latency -- --ignored --nocapture
+```
+
+The test moves a grayscale crop of the 512 × 512 portrait at 30.2 ms intervals. It compares serial inference with detection every frame against parallel inference with adaptive detection. Both share the new preprocessing. Each uses 20 warm-up frames and 160 measured frames. Timing includes enhancement, model inference, filters and delivery to a private local UDP socket, excluding capture and display. Raw pose differences show disagreement between implementations. The portrait supplies no ground truth for accuracy.
+
+For a separate **12-second physical Tobii test**, close the tracker first and copy only processing.ini into an isolated configuration directory. The private receiver uses the Native Tobii output format with fixed movement settings. It never launches a game. The lights turn on during capture.
+
+```sh
+tmp=$(mktemp -d)
+mkdir -p "$tmp/config/head-tracking-concept"
+cp "$HOME/.var/app/io.github.simondelacourt.Headway/config/head-tracking-concept/processing.ini" "$tmp/config/head-tracking-concept/"
+XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" cargo test --release --locked --manifest-path concept/Cargo.toml live_frame_latency -- --ignored --nocapture
+grep pipeline_us "$tmp/data/headway/debug.log"
+```
+
 ### Quick glance replay
 
 From the repository root, run the following to read the active Flatpak profile and mode without opening the tracker or launching a game.
@@ -83,7 +110,7 @@ XDG_CONFIG_HOME="$HOME/.var/app/io.github.simondelacourt.Headway/config" \
 
 The test simulates a 15° turn over 120 ms, a 150 ms hold and a 120 ms return. It uses automatic centering and sweeps 30 different offsets between the movement and a 30 ms camera clock. For each threshold the three figures are minimum, median and maximum. The reference is the mapped command for the final head angle. Return time starts when the head starts turning back and ends at 10% remaining. Overshoot is in parts per thousand of the mapped target. The second run sets output smoothing to zero in memory. Camera exposure, inference, transport, game processing and display time are excluded.
 
-The predictor uses the last two agreeing yaw increments. Its lead is capped at 16 ms of the slower increment's speed and 8% of normalized travel. Prediction stays outside filter history. Single spikes, direction changes, stale input and pose recovery use the normal response.
+Two agreeing yaw increments can shorten the final yaw smoothing time constant by up to half during a quick glance. Pitch retains its normal smoothing. The predictor uses the last two agreeing yaw increments. Its lead is capped at 16 ms of the slower increment's speed and 8% of normalized travel. Prediction stays outside filter history. Single spikes, direction changes, stale input and pose recovery use the normal response.
 
 ### Compare pose networks on a single IR recording
 

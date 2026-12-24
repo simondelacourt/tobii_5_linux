@@ -492,12 +492,12 @@ fn render_cockpit() {
             },
         );
         let pixels = s.data().unwrap();
-        assert_ne!(&previous[..], pixels.as_ref(), "identical view {i}");
+        assert_ne!(&previous[..], &pixels[..], "identical view {i}");
         previous = pixels.to_vec();
         if let Some(dir) = std::env::var_os("HEADWAY_RENDER_DIR") {
             std::fs::write(
                 std::path::PathBuf::from(dir).join(format!("headway-cab-{i}.rgb")),
-                pixels.as_ref(),
+                &pixels[..],
             )
             .unwrap();
         }

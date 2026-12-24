@@ -18,6 +18,7 @@ pub struct Settings {
     pub invert: [bool; 2],
     pub paused: bool,
     pub spatial: bool,
+    pub roll: bool,
 }
 
 pub struct Worker {
@@ -86,9 +87,8 @@ impl Drop for Worker {
 // Receive-to-send measures CPU/scheduling cost, not filter settling time.
 #[derive(Default)]
 pub struct Timing {
-    count: u32,
     sums: [Duration; 7],
-    peak: Duration,
+    samples_us: Vec<u64>,
     pending: Option<(Instant, Instant)>,
     skipped: u64,
 }
@@ -117,20 +117,30 @@ impl Timing {
             return;
         };
         let elapsed = at.elapsed();
-        self.peak = self.peak.max(elapsed);
+        self.samples_us.push(elapsed.as_micros() as u64);
         self.sums[4] += filter_end - poll;
         self.sums[5] += send;
         self.sums[6] += elapsed;
-        self.count += 1;
-        if self.count == 300 {
+        if self.samples_us.len() == 300 {
             let [usb, queue, mesh, wake, filter, output, total] =
-                self.sums.map(|d| (d / self.count).as_micros());
+                self.sums.map(|d| (d / 300).as_micros());
+            // Compute order statistics only once per window. No pose data.
+            self.samples_us.sort_unstable();
+            let samples = &self.samples_us;
             debug_log::record(format_args!(
-                "pipeline_us frames=300 usb_wait={usb} queue={queue} enhance_mesh={mesh} wake={wake} filter={filter} output={output} receive_to_tick_end={total} peak={} skipped_session={}",
-                self.peak.as_micros(),
-                self.skipped
+                "pipeline_us frames=300 usb_wait={usb} queue={queue} enhance_mesh={mesh} wake={wake} filter={filter} output={output} receive_to_tick_end={total} peak={} skipped_session={} p50={} p95={} p99={}",
+                samples[299],
+                self.skipped,
+                (samples[149] + samples[150]) / 2,
+                samples[284],
+                samples[296]
             ));
-            *self = Self::default();
+            let mut samples_us = std::mem::take(&mut self.samples_us);
+            samples_us.clear();
+            *self = Self {
+                samples_us,
+                ..Self::default()
+            };
         }
     }
 }
@@ -213,5 +223,61 @@ fn profile_live_pipeline() -> io::Result<()> {
     measurements.report();
     println!("10s packets={count}");
     m.comparison.as_ref().unwrap().report();
+    Ok(())
+}
+
+#[test]
+#[ignore = "opens the physical Tobii for 12 seconds, private loopback output"]
+fn live_frame_latency() -> io::Result<()> {
+    use crate::{capture::Capture, game_output::Mode, live::Live};
+    use head_motion::{sender::Sender, wire};
+    use std::net::UdpSocket;
+    let config = gtk::glib::user_config_dir().join("head-tracking-concept/support-camera.ini");
+    assert!(
+        !config.exists(),
+        "Use an isolated config directory without a support camera"
+    );
+    let rx = UdpSocket::bind(("127.0.0.1", 0))?;
+    rx.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let shared = Shared::default();
+    let worker = Worker::spawn(&shared)?;
+    {
+        let mut m = shared.lock().unwrap();
+        m.settings.values = [61., 38., 2., 42., 32.];
+        m.mode = Mode::NativeTobii;
+        m.sender = Some(Sender::open_on(rx.local_addr()?.port())?);
+        m.live = Some(Live::Infrared(Box::new(Capture::start(worker.thread())?)));
+    }
+    let start = Instant::now();
+    let mut packets = 0;
+    let mut buf = [0; wire::SIZE];
+    while start.elapsed() < Duration::from_secs(12) {
+        match rx.recv(&mut buf) {
+            Ok(n) => {
+                let t = u64::from_le_bytes(buf[4..12].try_into().unwrap());
+                wire::Sample::decode(&buf[..n], t).unwrap();
+                packets += 1;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        if let Some(e) = shared.lock().unwrap().error.take() {
+            return Err(io::Error::other(e));
+        }
+    }
+    let mut m = shared.lock().unwrap();
+    let Some(Live::Infrared(c)) = m.live.take() else {
+        return Err(io::Error::other("Camera stopped"));
+    };
+    println!(
+        "Local packets {packets}, fallback {}, skipped {}",
+        c.fallback.load(Ordering::Relaxed),
+        c.timing.skipped
+    );
+    assert!(packets > 0);
     Ok(())
 }

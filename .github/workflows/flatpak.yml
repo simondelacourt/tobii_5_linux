@@ -37,7 +37,7 @@ jobs:
         run: |
           rustup component add rust-src
           apt-get update
-          apt-get install -y --no-install-recommends flatpak desktop-file-utils libgtk-4-dev libusb-1.0-0-dev pkg-config g++ unzip
+          apt-get install -y --no-install-recommends flatpak desktop-file-utils libgtk-4-dev libgstreamer-plugins-base1.0-dev libusb-1.0-0-dev pkg-config g++ unzip
       - name: Test Rust workspace and GTK app
         run: |
           cargo test --locked --workspace --all-targets

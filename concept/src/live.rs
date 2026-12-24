@@ -19,7 +19,7 @@ pub enum Live {
     External(External),
 }
 impl Live {
-    pub fn open(wake: std::thread::Thread) -> io::Result<Self> {
+    pub fn open(wake: std::thread::Thread, support_camera: bool) -> io::Result<Self> {
         if let Ok(value) = std::env::var("HEAD_MOTION_INPUT_PORT") {
             let port = value.parse().map_err(io::Error::other)?;
             if port == 0 || port == head_motion::wire::PORT {
@@ -33,7 +33,10 @@ impl Live {
                 center: Pose::default(),
             }))
         } else {
-            Ok(Self::Infrared(Box::new(Capture::start(wake)?)))
+            Ok(Self::Infrared(Box::new(Capture::open(
+                wake,
+                support_camera,
+            )?)))
         }
     }
     pub fn toggle_recenter(&mut self) {

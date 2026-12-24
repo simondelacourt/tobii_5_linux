@@ -16,6 +16,7 @@ pub struct Profile {
 
 pub struct Profiles {
     pub spatial: bool,
+    pub roll: bool,
     pub items: Vec<Profile>,
     pub selected: usize,
 }
@@ -37,6 +38,7 @@ impl Default for Profiles {
             items,
             selected: 0,
             spatial: false,
+            roll: false,
         }
     }
 }
@@ -99,6 +101,9 @@ impl Profiles {
         if file.has_key("Settings", "spatial")? {
             profiles.spatial = file.boolean("Settings", "spatial")?;
         }
+        if file.has_key("Settings", "roll")? {
+            profiles.roll = file.boolean("Settings", "roll")?;
+        }
         let active = file.string("Settings", "active")?;
         profiles.selected = profiles
             .items
@@ -111,6 +116,7 @@ impl Profiles {
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let file = glib::KeyFile::new();
         file.set_boolean("Settings", "spatial", self.spatial);
+        file.set_boolean("Settings", "roll", self.roll);
         file.set_string("Settings", "active", &self.items[self.selected].name);
         for (i, p) in self.items.iter().enumerate().skip(PRESETS) {
             let group = format!("Profile {i}");
@@ -146,12 +152,14 @@ mod tests {
         }
         assert!(!profiles.spatial);
         profiles.spatial = true;
+        profiles.roll = true;
         profiles.selected = 4;
         profiles.items[4].values = [42., 80., 6., 0., 92.];
         profiles.items[4].invert = [false, true];
         profiles.save(&path).unwrap();
         let loaded = Profiles::load(&path).unwrap();
         assert!(loaded.spatial);
+        assert!(loaded.roll);
         assert_eq!(loaded.selected, 4);
         assert_eq!(&loaded.items[3..], &profiles.items[3..]);
         assert_eq!(loaded.items[..3], Profiles::default().items[..]);

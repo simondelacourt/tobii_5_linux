@@ -126,12 +126,14 @@ impl Runner {
             .set_write_timeout(Some(Duration::from_millis(500)))?;
         Ok(runner)
     }
-    fn infer<const N: usize>(&mut self, pixels: &[f32]) -> io::Result<[f32; N]> {
+    fn send(&mut self, pixels: &[f32]) -> io::Result<()> {
         // Same host, native endian. Each float has four initialized bytes.
         let bytes = unsafe {
             std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), std::mem::size_of_val(pixels))
         };
-        self.socket.write_all(bytes)?;
+        self.socket.write_all(bytes)
+    }
+    fn receive<const N: usize>(&mut self) -> io::Result<[f32; N]> {
         let mut buf = [[0u8; 4]; N];
         self.socket.read_exact(buf.as_flattened_mut())?;
         let values = buf.map(f32::from_ne_bytes);
@@ -141,30 +143,85 @@ impl Runner {
         Ok(values)
     }
     fn mesh(&mut self, pixels: &[f32]) -> io::Result<([f32; 1404], f32)> {
-        let output = self.infer::<1405>(pixels)?;
+        self.send(pixels)?;
+        let output = self.receive::<1405>()?;
         Ok((output[..1404].try_into().unwrap(), output[1404]))
     }
     fn when(&mut self, pixels: &[f32]) -> io::Result<[f32; 3]> {
-        self.infer(pixels)
+        self.send(pixels)?;
+        self.receive()
     }
+}
+
+type Crop = [f32; 3];
+
+/// A single outstanding request on a persistent worker. The socket already
+/// gives us parallel execution without copying the IR image between threads.
+struct Pitch {
+    runner: Runner,
+    gpu: bool,
+    pixels: Vec<f32>,
+}
+
+impl Pitch {
+    fn submit(&mut self, image: &Image, crop: Crop) -> io::Result<()> {
+        Tracker::resample_when_into(image, crop, 224, &mut self.pixels);
+        self.runner.send(&self.pixels)
+    }
+    fn receive(&mut self) -> io::Result<f64> {
+        let [_, _, pitch] = self.runner.receive::<3>()?;
+        Ok(f64::from(pitch).to_radians())
+    }
+    fn predict(&mut self, image: &Image, crop: Crop) -> io::Result<f64> {
+        self.submit(image, crop)?;
+        self.receive()
+    }
+}
+
+fn pitch_for_crop(
+    completed: Option<(Crop, f64)>,
+    accepted: Crop,
+    retry: impl FnOnce(Crop) -> io::Result<f64>,
+) -> io::Result<f64> {
+    if let Some((submitted, pitch)) = completed
+        && submitted == accepted
+    {
+        return Ok(pitch);
+    }
+    retry(accepted)
 }
 
 pub struct Model {
     tracker: Tracker,
     strategy: Strategy,
-    when: Option<Runner>,
+    when: Option<Pitch>,
     fallback: Arc<AtomicBool>,
-    when_gpu: bool,
+    parallel: bool,
 }
 
 fn fallback(flag: &AtomicBool, error: io::Error) {
     flag.store(true, Ordering::Relaxed);
     crate::debug_log::record(format_args!("processor_fallback target=cpu error={error}"));
 }
+
+fn mesh_only(flag: &AtomicBool, error: io::Error) {
+    flag.store(true, Ordering::Relaxed);
+    crate::debug_log::record(format_args!("processor_fallback target=mesh error={error}"));
+}
+
 impl Model {
     pub fn new(settings: Settings, flag: Arc<AtomicBool>) -> io::Result<Self> {
+        Self::build(settings, flag, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn baseline(settings: Settings, flag: Arc<AtomicBool>) -> io::Result<Self> {
+        Self::build(settings, flag, false)
+    }
+
+    fn build(settings: Settings, flag: Arc<AtomicBool>, parallel: bool) -> io::Result<Self> {
         let mut tracker = Tracker::new()?;
-        let mut when_gpu = false;
+        tracker.set_fast_tracking(parallel);
         let mut when = None;
         if let Some(id) = &settings.gpu {
             match Runner::new(id, "mesh") {
@@ -177,67 +234,110 @@ impl Model {
                         mesh.mesh(pixels).map_err(|e| fallback(&failed, e)).ok()
                     });
                     if settings.strategy == Strategy::Hybrid {
-                        match Runner::new(id, "when") {
-                            Ok(net) => {
-                                when = Some(net);
-                                when_gpu = true;
+                        let split = parallel
+                            && adapters().iter().any(|(uuid, name)| {
+                                uuid == id && name.starts_with("Integrated · ")
+                            });
+                        if !split {
+                            match Runner::new(id, "when") {
+                                Ok(net) => when = Some(net),
+                                Err(e) => fallback(&flag, e),
                             }
-                            Err(e) => fallback(&flag, e),
                         }
                     }
                 }
                 Err(e) => fallback(&flag, e),
             }
         }
+        let gpu = when.is_some();
         if settings.strategy == Strategy::Hybrid && when.is_none() {
-            when = Some(cpu_when()?);
+            when = cpu_when().map_err(|e| mesh_only(&flag, e)).ok();
         }
         Ok(Self {
             tracker,
             strategy: settings.strategy,
-            when,
+            when: when.map(|runner| Pitch {
+                runner,
+                gpu,
+                pixels: Vec::new(),
+            }),
             fallback: flag,
-            when_gpu,
+            parallel,
         })
     }
+
     pub fn pose(&mut self, image: &Image) -> io::Result<Option<HeadPose>> {
-        let Some((mut pose, [x, y, side])) = self.tracker.pose_with_crop(image)? else {
+        let mut pending = None;
+        let result = self.tracker.pose_with_crop_hook(image, |crop| {
+            if self.parallel
+                && let Some(net) = &mut self.when
+            {
+                pending = Some(net.submit(image, crop).map(|()| crop));
+            }
+        });
+        let mut pitch = None;
+        if let Some(net) = &mut self.when {
+            // Drain even on a rejected fit or a mesh error. Otherwise the next
+            // frame could receive this frame's pitch. Never queue a second image.
+            let completed = pending.map(|sent| Ok((sent?, net.receive()?))).transpose();
+            let accepted = match &result {
+                Ok(Some((_, crop))) => Some(*crop),
+                _ => None,
+            };
+            let prediction = completed.and_then(|done| {
+                if net.gpu && self.fallback.load(Ordering::Relaxed) {
+                    return Err(io::Error::other("Mesh switched to CPU"));
+                }
+                accepted
+                    .map(|crop| pitch_for_crop(done, crop, |c| net.predict(image, c)))
+                    .transpose()
+            });
+            pitch = match prediction {
+                Ok(value) => value,
+                Err(e) => self.recover_pitch(image, accepted, e),
+            };
+        }
+        let Some((mut pose, [x, y, side])) = result? else {
             return Ok(None);
         };
-        match self.strategy {
-            Strategy::Mesh => {}
-            Strategy::Dual => {
-                // Two views of the same instant, no temporal averaging.
-                if let Some(second) = self.tracker.fit_region(image, [x, y, side * 1.08])? {
-                    for (value, b) in pose.angles.iter_mut().zip(second.angles) {
-                        *value = blend(*value, b);
-                    }
+        if let Some(pitch) = pitch {
+            pose.angles[1] = blend(pose.angles[1], pitch);
+        } else if self.strategy == Strategy::Dual {
+            // Two views of the same instant, no temporal averaging.
+            if let Some(second) = self.tracker.fit_region(image, [x, y, side * 1.08])? {
+                for (value, b) in pose.angles.iter_mut().zip(second.angles) {
+                    *value = blend(*value, b);
                 }
-            }
-            Strategy::Hybrid => {
-                let mut pixels = head_camera::resample(image, [x, y, side], 224);
-                for p in &mut pixels {
-                    *p *= 255.;
-                }
-                let result = if self.when_gpu && self.fallback.load(Ordering::Relaxed) {
-                    Err(io::Error::other("Mesh switched to CPU"))
-                } else {
-                    self.when.as_mut().unwrap().when(&pixels)
-                };
-                let [_, _, pitch] = match result {
-                    Ok(v) => v,
-                    Err(e) if self.when_gpu => {
-                        fallback(&self.fallback, e);
-                        self.when_gpu = false;
-                        self.when = Some(cpu_when()?);
-                        self.when.as_mut().unwrap().when(&pixels)?
-                    }
-                    Err(e) => return Err(e),
-                };
-                pose.angles[1] = blend(pose.angles[1], f64::from(pitch).to_radians());
             }
         }
         Ok(Some(pose))
+    }
+
+    // Always drop the failed helper and its possibly partial response.
+    // Retry once on CPU, then continue with the validated mesh alone.
+    fn recover_pitch(
+        &mut self,
+        image: &Image,
+        accepted: Option<Crop>,
+        error: io::Error,
+    ) -> Option<f64> {
+        if !self.when.take()?.gpu {
+            mesh_only(&self.fallback, error);
+            return None;
+        }
+        fallback(&self.fallback, error);
+        let mut cpu = Pitch {
+            runner: cpu_when().map_err(|e| mesh_only(&self.fallback, e)).ok()?,
+            gpu: false,
+            pixels: Vec::new(),
+        };
+        let pitch = accepted
+            .map(|crop| cpu.predict(image, crop))
+            .transpose()
+            .map_err(|e| mesh_only(&self.fallback, e))
+            .ok()?;
+        self.when = Some(cpu);
+        pitch
     }
 }
 fn cpu_when() -> io::Result<Runner> {
@@ -379,7 +479,7 @@ pub fn panel(changed: std::rc::Rc<std::cell::Cell<bool>>) -> (gtk::Box, gtk::Lab
         } else if found.is_empty() {
             "No supported Vulkan GPU found."
         } else {
-            "Choose the integrated GPU to leave the main GPU free for games."
+            "The integrated GPU leaves the main GPU free for games. With this choice, WHENet runs on the CPU."
         });
         status.set_visible(
             !matched || found.is_empty() || found.iter().any(|(_, n)| n.starts_with("Integrated")),
@@ -392,6 +492,28 @@ pub fn panel(changed: std::rc::Rc<std::cell::Cell<bool>>) -> (gtk::Box, gtk::Lab
 mod tests {
     use super::*;
     #[test]
+    fn pitch_is_only_reused_for_an_exact_crop_match() {
+        let a = [120., 132., 80.];
+        let b = [120., 132., 92.];
+        let done = Some((a, 0.2));
+        assert_eq!(
+            pitch_for_crop(done, a, |_| panic!("duplicate inference")).unwrap(),
+            0.2
+        );
+        for pending in [None, done] {
+            assert_eq!(
+                pitch_for_crop(pending, b, |crop| {
+                    assert_eq!(crop, b);
+                    Ok(-0.2)
+                })
+                .unwrap(),
+                -0.2
+            );
+        }
+        assert!(pitch_for_crop(done, b, |_| Err(io::Error::other("unavailable"))).is_err());
+    }
+
+    #[test]
     fn processing_preferences_round_trip() {
         assert_eq!(Settings::parse(""), Settings::default());
         assert_eq!(Settings::parse("other\nlist"), Settings::default());
@@ -402,6 +524,39 @@ mod tests {
             }
         }
         assert_eq!(blend(0.1, 0.2), -blend(-0.1, -0.2));
+    }
+
+    #[test]
+    #[ignore = "requires installed ncnn and WHENet models, no camera"]
+    fn parallel_workers_match_serial_results() {
+        let image = Image {
+            width: 280,
+            height: 280,
+            stride: 280,
+            pixels: (0..280 * 280).map(|i| (i / 273) as u8).collect(),
+        };
+        for (id, name) in adapters() {
+            let settings = Settings {
+                gpu: Some(id),
+                strategy: Strategy::Hybrid,
+            };
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut model = Model::new(settings.clone(), flag.clone()).unwrap();
+            let mut serial = Model::baseline(settings, flag.clone()).unwrap();
+            let net = model.when.as_mut().unwrap();
+            assert_eq!(net.gpu, !name.starts_with("Integrated · "));
+            let baseline = serial.when.as_mut().unwrap();
+            assert!(baseline.gpu);
+            for x in [110., 130., 150.] {
+                let crop = [x, 140., 180.];
+                let expected = baseline.predict(&image, crop).unwrap();
+                net.submit(&image, crop).unwrap();
+                let _ = model.tracker.fit_region(&image, crop).unwrap();
+                let actual = net.receive().unwrap();
+                assert!((actual - expected).abs() < 0.01_f64.to_radians());
+            }
+            assert!(!flag.load(Ordering::Relaxed));
+        }
     }
 
     #[test]

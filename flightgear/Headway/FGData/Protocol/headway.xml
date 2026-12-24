@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<PropertyList>
+  <generic>
+    <input>
+      <binary_mode>true</binary_mode>
+      <binary_footer>none</binary_footer>
+      <byte_order>host</byte_order>
+      <record_length>52</record_length>
+      <chunk><name>heading-offset-deg</name><type>double</type><node>/headway/heading-offset-deg</node></chunk>
+      <chunk><name>pitch-offset-deg</name><type>double</type><node>/headway/pitch-offset-deg</node></chunk>
+      <chunk><name>roll-offset-deg</name><type>double</type><node>/headway/roll-offset-deg</node></chunk>
+      <chunk><name>x-offset-m</name><type>double</type><node>/headway/x-offset-m</node></chunk>
+      <chunk><name>y-offset-m</name><type>double</type><node>/headway/y-offset-m</node></chunk>
+      <chunk><name>z-offset-m</name><type>double</type><node>/headway/z-offset-m</node></chunk>
+      <chunk><name>sequence</name><type>int</type><node>/headway/sequence</node></chunk>
+    </input>
+  </generic>
+</PropertyList>

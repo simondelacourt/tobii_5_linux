@@ -32,7 +32,7 @@ impl Motion {
             return true;
         }
         self.error = None;
-        match Live::open(wake.clone()) {
+        match Live::open(wake.clone(), self.mode != Mode::FlightGear) {
             Ok(source) => {
                 self.live = Some(source);
                 debug_log::record(format_args!("tracker_started"));
@@ -101,6 +101,11 @@ impl Motion {
             self.sender.is_some()
         ));
         self.reset_response();
+        if mode == Mode::FlightGear
+            && let Some(Live::Infrared(c)) = &mut self.live
+        {
+            c.support = None;
+        }
         self.mode = mode;
         self.error = mode.save().err().map(|error| {
             debug_log::record(format_args!("mode_save_failed error={:?}", error.kind()));
@@ -115,6 +120,7 @@ impl Motion {
         ));
         let sender = match self.mode {
             Mode::TrackIr => Sender::open()?,
+            Mode::FlightGear => Sender::flightgear()?,
             Mode::NativeTobii => {
                 let size = display.ok_or_else(|| io::Error::other("Game display unavailable."))?;
                 let sender = Sender::open_on(head_motion::wire::NATIVE_PORT)?;
@@ -225,7 +231,7 @@ impl Motion {
             let now = Instant::now();
             if let Some(Live::Infrared(c)) = &self.live {
                 let target = self.turn.camera(pose, smoothing, now, c.glance);
-                let output = self.response.infrared(target, smoothing, now);
+                let output = self.response.infrared(target, smoothing, now, c.glance);
                 #[cfg(test)]
                 if let Some(c) = &mut self.comparison {
                     c.observe(target, output, smoothing, now);
@@ -236,13 +242,22 @@ impl Motion {
             }
         };
         self.extra = match &self.live {
-            Some(Live::Infrared(camera)) if spatial && !paused && available => camera.lean.pose(),
+            Some(Live::Infrared(camera))
+                if (spatial || self.settings.roll) && !paused && available =>
+            {
+                camera.lean.pose().map(|(r, p)| {
+                    (
+                        if self.settings.roll { r } else { 0. },
+                        if spatial { p } else { [0.; 3] },
+                    )
+                })
+            }
             _ => None,
         };
         let command = self.mapped_command(invert);
         let filter_end = Instant::now();
         if let Some(sender) = &mut self.sender {
-            let connected = sender.connected();
+            let connected = self.mode != Mode::FlightGear && sender.connected();
             if connected != self.game_connected {
                 debug_log::record(format_args!(
                     "game_ack mode={} state={} paused={paused} input_available={available}",
@@ -261,7 +276,9 @@ impl Motion {
                     ));
                     self.transmitting = true;
                 }
-                state.push_str(if self.game_connected {
+                state.push_str(if self.mode == Mode::FlightGear {
+                    " · Sending to FlightGear"
+                } else if self.game_connected {
                     " · Game connected"
                 } else if self.was_connected {
                     " · No game response"
@@ -321,7 +338,7 @@ fn camera_response(x: f64, y: f64, [sx, sy, zone]: [f64; 3], mode: Mode) -> Pose
     // Games apply their own yaw gain to native head poses. Reserve the
     // top of the slider for games configured with little or no gain.
     let yaw_gain = match mode {
-        Mode::TrackIr => sx,
+        Mode::TrackIr | Mode::FlightGear => sx,
         Mode::NativeTobii => sx * (sx / 100.).powi(2),
     };
     Pose {
@@ -465,26 +482,25 @@ struct Response {
 impl Response {
     // Camera tracking already has a median and adaptive stabilization.
     // Keep a single continuous-time low-pass after the slew limit.
-    fn infrared(&mut self, goal: Pose, smoothing: f64, now: Instant) -> Pose {
+    fn infrared(&mut self, goal: Pose, smoothing: f64, now: Instant, glance: f64) -> Pose {
         let dt = self
             .at
             .replace(now)
             .map_or(0.016, |last| now.duration_since(last).as_secs_f64());
-        let alpha = if smoothing == 0. {
-            1.
-        } else {
-            -(-dt / (smoothing * 0.001)).exp_m1()
-        };
-        let step = |value: f64, target: f64| {
-            if alpha == 1. || (target - value).abs() < 0.0001 {
+        // The camera confirms quick turns with two agreeing increments.
+        // During that window only, shorten the yaw time constant by up to
+        // 2x. The normal filter resumes on a hold, reversal or stale frame.
+        let step = |value: f64, target: f64, speed: f64| {
+            if smoothing == 0. || (target - value).abs() < 0.0001 {
                 target
             } else {
+                let alpha = -(-dt * speed / (smoothing * 0.001)).exp_m1();
                 value + (target - value) * alpha
             }
         };
         self.output = Pose {
-            yaw: step(self.output.yaw, goal.yaw),
-            pitch: step(self.output.pitch, goal.pitch),
+            yaw: step(self.output.yaw, goal.yaw, 1. + glance),
+            pitch: step(self.output.pitch, goal.pitch, 1.),
         };
         self.output
     }
@@ -599,7 +615,7 @@ fn compare_ir_response_with_rc5_at_70_percent() {
                 70.,
                 at,
             );
-            for (j, p) in [old.update(goal, 70., at), new.infrared(goal, 70., at)]
+            for (j, p) in [old.update(goal, 70., at), new.infrared(goal, 70., at, 0.)]
                 .into_iter()
                 .enumerate()
             {
@@ -627,7 +643,7 @@ fn compare_ir_response_with_rc5_at_70_percent() {
         assert!(half[1].unwrap() < half[0].unwrap());
         assert!(peak[1] < 0.08);
         assert_eq!(
-            new.infrared(Pose::default(), 0., start + Duration::from_secs(4)),
+            new.infrared(Pose::default(), 0., start + Duration::from_secs(4), 0.),
             Pose::default()
         );
     }
@@ -678,3 +694,6 @@ impl Comparison {
 
 #[cfg(test)]
 mod glance;
+
+#[cfg(test)]
+mod flightgear;

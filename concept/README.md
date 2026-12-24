@@ -1,12 +1,12 @@
 # Headway
 
-Run `cargo run --locked --manifest-path concept/Cargo.toml` from the repository root with Rust, pkg-config, glib-compile-resources and GTK4 development libraries installed.
+Run `cargo run --locked --manifest-path concept/Cargo.toml` from the repository root with Rust, pkg-config, glib-compile-resources and the GTK4 and GStreamer base development libraries installed.
 
 ## Find your controls
 
 - **Tracking** shows your head movement. Choose a profile, try **Cockpit**, or use **Game output** to set up TrackIR or Native Tobii.
 - **Movement** keeps the preview visible while you adjust sensitivity and smoothing. Open **Advanced movement** for dead zone, response curve, axis inversion and optional head position and roll.
-- **Settings** shows your processor, [tracking strategy](../docs/TRACKING.md#choose-a-processor-and-strategy), optional calibration and diagnostics. Stop the tracker to switch processors or strategies. Changes save automatically. The optional Vulkan worker is included in Flatpak builds.
+- **Settings** shows your processor, [tracking strategy](../docs/TRACKING.md#choose-a-processor-and-strategy), optional support camera, calibration and diagnostics. Stop the tracker to switch processors or strategies. Changes save automatically. The optional Vulkan worker is included in Flatpak builds.
 
 ## Try a profile in the cockpit
 
@@ -40,6 +40,14 @@ Choose **Show IR** and face forward for a moment. Teal crosses mark the centers 
 
 Choose **Compare 10 s** and turn slowly. The result shows how often each source found both eyes, how many preview frames had both sources, and the mean separation in original image pixels on those frames. The report also counts runs of missing EyeChip pairs and shows how often IR could cover them. Short gaps contain one or two missing preview frames with valid pairs on both sides at most 100 ms apart. No missing positions are filled in. The alignment is approximate. No eye coordinates or images are saved and the comparison does not control the game. If the display area is reset, the device may need display setup before it reports eyes.
 
+### Optional support camera
+
+Stop tracking and open **Settings → Support camera → Find cameras…**. Allow camera access, select your webcam, then start tracking. Sit facing forward for a moment while the two views align. Check **Settings** for the camera status. Choose **Off** to return to Tobii alone. The choice saves automatically.
+
+The webcam runs during tracking and preview, including while output is paused. Stop tracking to release both cameras. Video stays in memory. A separate CPU face mesh processes the webcam even when the Tobii model uses a GPU. Native builds need the desktop camera portal, PipeWire and GStreamer’s PipeWire, video conversion and decoding plugins.
+
+This experimental option blends up to 30% of the aligned webcam estimate into yaw and pitch. It ignores webcam frames at least 75 ms old and differences of 3° or more. Tobii still determines whether a face is present, the center, calibration ranges, roll and head position. If the webcam disconnects, Tobii continues alone. Restart tracking to retry. If you move the camera to another USB port, find and select it again.
+
 ### Optional guided calibration
 
 To restore your previous center and custom ranges, select **Settings → Centering → Use saved calibration** while tracking is stopped. Existing calibration files from RC4 and earlier stay on disk and start disabled. Saving a new calibration enables it. Turning the option off starts fresh automatic centering without deleting measurements or changing your sensitivity profile.
@@ -58,11 +66,21 @@ For an external source, explicitly set `HEAD_MOTION_INPUT_PORT` to a free localh
 
 Under **Game output**, open the current mode and choose **TrackIR** or **Native Tobii (experimental)**. Headway remembers the selection. The selector is locked while sending or paused. To switch, select **Stop tracking**, choose the new mode and select **Start tracking**.
 
+### FlightGear
+
+Choose **Tracking → Game output → FlightGear**. Open **FlightGear setup…** to export the Headway add-on. In the FlightGear launcher, add the exported Headway folder under Add-ons and paste the following line in Settings → Additional Settings.
+
+```text
+--generic=socket,in,120,127.0.0.1,5548,udp,headway
+```
+
+With Flatpak FlightGear the folder must be visible to the simulator. The [local test instructions](../flightgear/README.md) include a read-only launch option. The add-on moves the pilot view relative to its current seat and releases it after a short gap. Output is one-way. To remove it, disable the add-on and remove the argument. No Proton helper is needed.
+
 ### Head position and roll
 
-Under **Movement → Advanced movement**, enable **Head position and roll** to try leaning sideways, lifting your head, moving closer to the screen and tilting your head. The option is off by default and shared across profiles. Sit normally for the first few frames. Use **Recenter** if you change position. Check the preview and estimated millimetres before driving. The reference resets each session. External UDP input remains yaw and pitch only.
+Under **Movement → Advanced movement**, enable **Cockpit lean** to try leaning sideways, lifting your head and moving closer to the screen. **Head roll** enables tilt separately. Both switches default to off and apply across profiles. Sit normally for the first few frames. Use **Recenter** if you change position. Check the preview and estimated millimetres before driving. The reference resets each session. External UDP input remains yaw and pitch only.
 
-At centering, Headway prefers the midpoint of both eyes from EyeChip for head position when enough recent pairs are valid. Brief losses hold position, then a longer loss eases it toward neutral. If eye data is insufficient at centering, Headway estimates position from the infrared face model with a nominal starting distance of 600 mm. Recenter to choose the source again. Rotation always comes from the infrared image. No gaze point is sent. The values are approximate. Small movements around center are suppressed independently for tilt (1.5°), sideways and vertical motion (5 mm), and depth (15 mm).
+At centering, Headway prefers the midpoint of both eyes from EyeChip for head position when enough recent pairs are valid. Brief losses hold position, then a longer loss eases it toward neutral. If eye data is insufficient at centering, Headway uses the infrared face model for sideways and vertical lean and keeps forward/back movement neutral. Recenter to choose the source again. Rotation always comes from the infrared image. No gaze point is sent. The values are approximate. The neutral zone expands during turns and nods to reduce unwanted seat movement. This can reduce sensitivity to simultaneous leans.
 
 For Native Tobii, start tracking before launching the game so it loads the current helper. For TrackIR, update the receiver with the game closed. Older receivers only understand yaw and pitch. In ETS2’s Eye Tracking configuration, enable head position and choose a nonzero roll strength if you want tilt. Use the game’s Reset Head binding if the cab needs centering.
 
