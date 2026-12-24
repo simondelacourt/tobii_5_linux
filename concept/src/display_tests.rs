@@ -78,7 +78,12 @@ fn check_width(win: &gtk::Window) {
             );
         }
     }
-    if let Some(scroll) = win.child().and_downcast::<gtk::ScrolledWindow>() {
+    if win.title().as_deref() == Some("Headway") {
+        let scroll = children(win.as_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+            .find(|s| s.vexpands())
+            .unwrap();
         let adj = scroll.hadjustment();
         assert!(
             adj.upper() <= adj.page_size() + 1.,
@@ -86,24 +91,6 @@ fn check_width(win: &gtk::Window) {
             adj.upper(),
             adj.page_size()
         );
-        let v = scroll.vadjustment();
-        settle();
-        v.set_value(v.upper() - v.page_size());
-        settle();
-        let bottom = children(win.as_ref())
-            .into_iter()
-            .find_map(|w| {
-                w.downcast::<gtk::Label>()
-                    .ok()
-                    .filter(|l| l.text() == "Calibrate")
-            })
-            .unwrap();
-        let b = bottom.compute_bounds(win).unwrap();
-        assert!(
-            b.y() >= 0. && b.y() + b.height() <= win.height() as f32,
-            "calibration unreachable: {b:?}"
-        );
-        v.set_value(0.);
     }
 }
 
@@ -120,12 +107,101 @@ fn layout_and_profiles() {
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gtk::gio::Cancellable>).unwrap();
-    let motion = Rc::new(RefCell::new(Motion::default()));
+    let motion = Shared::default();
     build_window(&app, motion.clone());
     settle();
     let win = window("Headway");
     assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&win)).has_icon(APP_ID));
-    press(&win, "Games");
+    let pages = find::<gtk::StackSwitcher>(&win).stack().unwrap();
+    let visit = |name: &str| {
+        pages.set_visible_child_name(name);
+        settle();
+        check_width(&win);
+    };
+    assert_eq!(pages.visible_child_name().as_deref(), Some("tracking"));
+    visit("settings");
+    // Inject only a picker entry. Never request portal access in the layout test.
+    let camera = find::<gtk::ComboBoxText>(&win);
+    assert_eq!(camera.active_id().as_deref(), Some("off"));
+    let key = "test-node\tOBSBOT Meet 2";
+    camera.append(Some(key), "OBSBOT Meet 2");
+    assert!(camera.set_active_id(Some(key)));
+    settle();
+    check_width(&win);
+    let (reopened, _) = support::panel();
+    let saved = find::<gtk::ComboBoxText>(&reopened);
+    assert_eq!(saved.active_id().as_deref(), Some(key));
+    assert!(camera.set_active_id(Some("off")));
+    let options = win.clone();
+    let dual = children(options.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+        .find(|b| b.label().is_some_and(|s| s.starts_with("Dual crop")))
+        .unwrap();
+    let integrated = |win: &gtk::Window| {
+        children(win.as_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .find(|l| l.text().starts_with("Integrated GPU"))
+            .map(|l| {
+                l.ancestor(gtk::CheckButton::static_type())
+                    .and_downcast::<gtk::CheckButton>()
+                    .unwrap()
+            })
+    };
+    let check_gpu = std::env::var_os("HEADWAY_TEST_INTEGRATED").is_some();
+    if check_gpu {
+        for _ in 0..15 {
+            if integrated(&options).is_some() {
+                break;
+            }
+            settle();
+        }
+        integrated(&options)
+            .expect("integrated GPU")
+            .set_active(true);
+    }
+    dual.set_active(true);
+
+    settle();
+    assert_eq!(
+        processing::Settings::load().strategy,
+        processing::Strategy::Dual
+    );
+    visit("movement");
+    visit("settings");
+    if check_gpu {
+        for _ in 0..15 {
+            if integrated(&options).is_some() {
+                break;
+            }
+            settle();
+        }
+        assert!(integrated(&options).unwrap().is_active());
+    }
+    let buttons: Vec<_> = children(options.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+        .collect();
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("CPU"))
+        .unwrap()
+        .set_active(true);
+    assert!(
+        buttons
+            .iter()
+            .any(|b| b.is_active() && b.label().is_some_and(|s| s.starts_with("Dual crop")))
+    );
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Face mesh"))
+        .unwrap()
+        .set_active(true);
+
+    settle();
+    visit("tracking");
+    press(&win, "Set up game…");
     let games = window("Game setup");
     let selector: gtk::DropDown = find(&games);
     for (i, id) in [
@@ -169,6 +245,11 @@ fn layout_and_profiles() {
     );
     assert!(win.width() <= mon.width() && win.height() <= mon.height());
     check_width(&win);
+    visit("movement");
+    let advanced = find::<gtk::Expander>(&pages.child_by_name("movement").unwrap());
+    assert!(!advanced.is_expanded());
+    advanced.set_expanded(true);
+    settle();
     press(&win, "Save as…");
     let dialog = window("Save profile as");
     let entry: gtk::Entry = find(&dialog);
@@ -181,9 +262,9 @@ fn layout_and_profiles() {
         .filter_map(|w| w.downcast::<gtk::Scale>().ok())
         .collect();
     assert_eq!(scales.len(), 5);
-    assert_eq!((scales[3].value(), scales[4].value()), (50., 45.));
+    assert_eq!((scales[4].value(), scales[2].value()), (50., 45.));
     // Check legacy exact packet values with both response controls disabled.
-    scales[3].set_value(0.);
+    scales[2].set_value(0.);
     scales[4].set_value(0.);
     settle();
     settle();
@@ -195,8 +276,9 @@ fn layout_and_profiles() {
     assert_eq!(slider.value(), 40.);
     menu.set_selected(3);
     assert_eq!(slider.value(), 76.);
-    assert_eq!((scales[3].value(), scales[4].value()), (0., 0.));
+    assert_eq!((scales[4].value(), scales[2].value()), (0., 0.));
     if let Ok(port) = std::env::var("HEAD_MOTION_INPUT_PORT") {
+        visit("tracking");
         check_live_output(&win, port.parse().unwrap());
     }
     if std::env::var_os("CHECK_RESIZE").is_some() {
@@ -205,7 +287,9 @@ fn layout_and_profiles() {
             settle();
             println!("Resize {width} -> {}x{}", win.width(), win.height());
             assert!(win.width() <= width + 2);
-            check_width(&win);
+            for page in ["settings", "movement", "tracking"] {
+                visit(page);
+            }
         }
     }
     check_placement(win.downcast_ref().unwrap());
@@ -217,21 +301,74 @@ fn layout_and_profiles() {
     let file = std::fs::read_to_string(&path).unwrap();
     std::fs::write(path, file.replace("use-saved=true", "")).unwrap();
     assert_eq!(Calibration::enabled(), None);
-    motion.borrow_mut().live = Some(Live::Infrared(Box::new(Capture::simulated(None))));
+    motion.lock().unwrap().live = Some(Live::Infrared(Box::new(Capture::simulated(None))));
     settle();
     let toggle = children(win.as_ref())
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
         .find(|t| t.label().as_deref() == Some("Use saved calibration"))
         .unwrap();
+    visit("settings");
     assert!(toggle.is_visible() && !toggle.is_active());
+    visit("tracking");
     check_width(&win);
+    // A missing face must not disable the request or make the button flicker.
+    let recenter = children(win.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Recenter"))
+        .unwrap();
+    assert!(recenter.is_sensitive());
+    press(&win, "Recenter");
+    assert!(motion.lock().unwrap().recenter_status().pending());
+    assert_eq!(recenter.label().as_deref(), Some("Cancel"));
+    press(&win, "Cancel");
+    assert!(!motion.lock().unwrap().recenter_status().pending());
+    assert_eq!(recenter.label().as_deref(), Some("Recenter"));
+    let ir = children(win.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+        .find(|b| b.label().as_deref() == Some("Show IR"))
+        .unwrap();
+    ir.set_active(true);
+    for _ in 0..12 {
+        if let Some(Live::Infrared(c)) = &mut motion.lock().unwrap().live {
+            c.preview = Some(crate::capture::Preview {
+                image: head_camera::Image {
+                    width: 280,
+                    height: 280,
+                    stride: 280,
+                    pixels: vec![120; 280 * 280],
+                },
+                chip: Some(head_camera::Eyes {
+                    raw: [Some([-30., 0., 600.]), Some([30., 0., 600.])],
+                    ..Default::default()
+                }),
+                eyelids: Some([[-20., 10.], [20., 10.]]),
+                display_reset: false,
+            });
+        }
+        settle();
+    }
+    check_width(&win);
+    let compare = children(win.as_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|w| w.label().as_deref() == Some("Compare 10 s"))
+        .unwrap();
+    assert!(compare.is_sensitive());
+    press(&win, "Compare 10 s");
+    assert!(!compare.is_sensitive());
+    press(&win, "Realign");
+    ir.set_active(false);
+    settle();
+    visit("settings");
     for enabled in [true, false, true] {
         toggle.set_active(enabled);
         settle();
         assert_eq!(Calibration::enabled(), enabled.then_some(saved));
         assert_eq!(Calibration::load(), Some(saved));
-        let m = motion.borrow();
+        let m = motion.lock().unwrap();
         let Some(Live::Infrared(camera)) = &m.live else {
             panic!()
         };
@@ -243,12 +380,13 @@ fn layout_and_profiles() {
 
 fn check_placement(parent: &gtk::ApplicationWindow) {
     use crate::{capture::Capture, live::Live, placement::Calibration};
-    let motion = Rc::new(RefCell::new(Motion::default()));
-    let set = |p| motion.borrow_mut().live = Some(Live::Infrared(Box::new(Capture::simulated(p))));
+    let motion = Shared::default();
+    let set =
+        |p| motion.lock().unwrap().live = Some(Live::Infrared(Box::new(Capture::simulated(p))));
     set(None);
     assert!(Calibration::load().is_none());
     let marks = [0.30, 0.56];
-    if let Some(Live::Infrared(camera)) = &mut motion.borrow_mut().live {
+    if let Some(Live::Infrared(camera)) = &mut motion.lock().unwrap().live {
         camera.calibration.marks = marks;
     }
     placement::wizard(parent, motion.clone(), gtk::Label::new(None));
@@ -347,7 +485,7 @@ fn check_placement(parent: &gtk::ApplicationWindow) {
     ] {
         std::thread::sleep(Duration::from_millis(500));
         set(Some(point));
-        if let Some(Live::Infrared(camera)) = &mut motion.borrow_mut().live {
+        if let Some(Live::Infrared(camera)) = &mut motion.lock().unwrap().live {
             camera.calibration = saved;
         }
         press(&partial, "Capture");
@@ -391,12 +529,47 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         }
         last
     };
-    press(win, "Use tracker");
+    press(win, "Cockpit");
+    let cab = window("Cockpit");
+    assert!(cab.is_modal());
+    if gtk::prelude::WidgetExt::display(&cab)
+        .type_()
+        .name()
+        .contains("Wayland")
+    {
+        assert!(cab.is_fullscreen());
+    }
+    check_width(&cab);
+    press(&cab, "Start preview");
+    press(&cab, "View ×1");
     send(20., -10.);
     settle();
+    let has = |needle: &str| {
+        children(cab.as_ref()).iter().any(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().contains(needle))
+        })
+    };
+    assert!(has("View ×2"));
+    assert!(has("Yaw +22.6") && has("Pitch -6.4"));
+    let picture = find::<gtk::Picture>(&cab);
+    let texture = picture.paintable().unwrap();
+    let size = (texture.intrinsic_width(), texture.intrinsic_height());
+    assert!(size.0 > 0 && size.0 <= 1600 && size.1 > 0 && size.1 <= 900);
+    println!("Cockpit texture {size:?}");
     assert_eq!(latest(), None);
-    press(win, "Start output");
+    press(&cab, "Exit · Esc");
+    assert!(!cab.is_visible());
+    assert_eq!(latest(), None);
+    press(win, "Stop preview");
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
+    press(win, "Start tracking");
     latest();
+    // No GTK main-loop iterations here. The worker must still deliver new input.
+    send(12., -5.);
+    std::thread::sleep(Duration::from_millis(110));
+    let during_stall = latest().expect("game output stopped while GTK was blocked");
+    assert!(during_stall.0 < 0. && during_stall.1 > 0.);
     acknowledge.set(true);
     send(20., -10.);
     settle();
@@ -408,11 +581,11 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         })
     };
     assert!(status("Waiting for game"));
-    assert!(status("Open Games"));
+    assert!(status("Launch your game. For first use"));
     send(20., -10.);
     settle();
     assert!(status("Game connected"));
-    assert!(!status("Open Games"));
+    assert!(!status("Launch your game. For first use"));
     // The active saved profile is 76%, 50%, 6%.
     assert!((yaw + 22.648).abs() < 0.001 && (pitch - 6.4).abs() < 0.001);
     send(20., -10.);
@@ -423,7 +596,8 @@ fn check_live_output(win: &gtk::Window, port: u16) {
             .find(|t| t.label().as_deref() == Some(label))
             .unwrap()
     };
-    let spatial = toggle("Head position and roll");
+    let spatial = toggle("Cockpit lean");
+    assert!(!toggle("Head roll").is_active());
     assert!(!spatial.is_active());
     spatial.set_active(true);
     send(20., -10.);
@@ -452,7 +626,7 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         latest();
     }
     assert!(status("No game response"));
-    assert!(!status("Open Games"));
+    assert!(!status("Launch your game. For first use"));
     acknowledge.set(true);
     send(20., -10.);
     settle();
@@ -478,7 +652,8 @@ fn check_live_output(win: &gtk::Window, port: u16) {
     send(40., -10.);
     settle();
     assert!(latest().unwrap().0 < -20.);
-    press(win, "Stop output");
+    press(win, "Stop tracking");
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     assert_eq!(latest(), Some((0., 0.)));
     send(40., -10.);
     settle();
@@ -490,6 +665,17 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         };
         let selector: gtk::MenuButton = find(win);
         assert!(selector.is_sensitive());
+        selector.popup();
+        settle();
+        let flight = toggle("FlightGear");
+        flight.set_active(true);
+        settle();
+        assert!(game_output::Mode::load() == Mode::FlightGear);
+        assert_eq!(selector.label().as_deref(), Some("FlightGear"));
+        selector.popup();
+        settle();
+        toggle("TrackIR").set_active(true);
+        settle();
         selector.popup();
         settle();
         let native = toggle("Native Tobii (experimental)");
@@ -510,15 +696,19 @@ fn check_live_output(win: &gtk::Window, port: u16) {
             }
             last.unwrap()
         };
-        send(40., -20.);
-        press(win, "Start output");
-        send(40., -20.);
+        // Restarting the input clears the external feed's recenter offset.
+        press(win, "Start tracking");
+        send(20., -10.);
         settle();
         let checked = latest_native();
-        assert!((checked.yaw - yaw).abs() < 0.001);
+        assert!(
+            (checked.yaw - yaw).abs() < 0.001,
+            "native yaw {}, expected {yaw}",
+            checked.yaw
+        );
         assert!((checked.pitch + pitch).abs() < 0.001);
         pitch_toggle.set_active(false);
-        send(40., -20.);
+        send(20., -10.);
         settle();
         let unchecked = latest_native();
         assert_eq!(unchecked.yaw, checked.yaw);
@@ -546,17 +736,15 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         assert!(game_output::Mode::load() == Mode::NativeTobii);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, 4455)).is_ok());
         press(win, "Resume");
-        send(40., -20.);
+        send(20., -10.);
         settle();
         assert!(latest_native().yaw < -20.);
         assert_eq!(latest(), None);
         assert!(native.is_active() && !trackir.is_active());
         assert!(!selector.is_sensitive());
-        press(win, "Stop output");
+        press(win, "Stop tracking");
         assert!(selector.is_sensitive());
-        press(win, "Pause");
-        assert!(!selector.is_sensitive());
-        assert!(status("Paused · Native Tobii"));
+        assert!(status("Tracker off"));
         // Simulate focus leaving and returning with no active sender.
         let other = gtk::Window::builder().transient_for(win).build();
         other.present();
@@ -568,7 +756,6 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         assert!(native.is_active() && !trackir.is_active());
         assert!(game_output::Mode::load() == Mode::NativeTobii);
         assert_eq!(selector.label().as_deref(), Some("Native Tobii"));
-        press(win, "Resume");
         assert!(selector.is_sensitive());
         trackir.set_active(true);
         settle();
@@ -596,16 +783,18 @@ fn check_live_output(win: &gtk::Window, port: u16) {
         assert!(log.contains(
             "mode_changed source=radio from=native-tobii to=trackir output_active=false"
         ));
-        assert_eq!(log.matches("mode_changed ").count(), 2);
+        assert!(log.contains("mode_changed source=radio from=trackir to=flightgear"));
+        assert!(log.contains("mode_changed source=radio from=flightgear to=trackir"));
+        assert_eq!(log.matches("mode_changed ").count(), 4);
         assert!(log.contains("pause_changed paused=true mode=native-tobii output_active=true"));
         assert!(log.contains("pause_changed paused=false mode=native-tobii output_active=true"));
         assert!(log.contains("output_stopped mode=native-tobii reason=stop-button"));
         assert!(log.contains("tobii_discovery event=ClientAccepted"));
         assert!(log.contains("tobii_discovery event=ClientClosedOnStop"));
     }
-    press(win, "Stop tracker");
+    assert!(status("Tracker off"));
     assert!(children(win.as_ref()).iter().any(|w| {
         w.downcast_ref::<gtk::Button>()
-            .is_some_and(|b| b.label().as_deref() == Some("Start output") && !b.is_sensitive())
+            .is_some_and(|b| b.label().as_deref() == Some("Start tracking") && b.is_sensitive())
     }));
 }

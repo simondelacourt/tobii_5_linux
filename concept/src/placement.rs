@@ -165,7 +165,8 @@ impl Calibration {
     }
 
     fn path() -> std::path::PathBuf {
-        glib::user_config_dir().join("head-tracking-concept/placement-mesh.ini")
+        let key = crate::processing::Settings::load().strategy.key();
+        glib::user_config_dir().join(format!("head-tracking-concept/placement-{key}.ini"))
     }
     // Alignment can be complete even when no head samples have been saved.
     // Keep an existing center and ranges intact, including after a session recenter.
@@ -261,7 +262,7 @@ impl Calibration {
         file.save_to_file(path).map_err(io::Error::other)
     }
 }
-use crate::{Motion, live::Live};
+use crate::{engine::Shared, live::Live};
 use gtk::{gdk, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -325,7 +326,7 @@ fn check_direction(
     Ok(())
 }
 
-pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, status: gtk::Label) {
+pub fn wizard(parent: &gtk::ApplicationWindow, motion: Shared, status: gtk::Label) {
     let monitor = parent
         .surface()
         .and_then(|s| s.display().monitor_at_surface(&s));
@@ -351,7 +352,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
     panel.add_css_class("wizard");
     let title = crate::text("Align the tracker", "heading");
     let hint = crate::text(
-        "Drag the lines to the white marks on the bar. Continue saves this alignment.",
+        "Align the lines with the two marks on the tracker. Continue saves their position.",
         "muted",
     );
     for l in [&title, &hint] {
@@ -385,7 +386,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
     panel.append(&buttons);
     layer.add_overlay(&panel);
     let stage = Rc::new(Cell::new(0usize));
-    let marks = match &motion.borrow().live {
+    let marks = match &motion.lock().unwrap().live {
         Some(Live::Infrared(camera)) => Rc::new(Cell::new(
             Calibration::load_marks().unwrap_or(camera.calibration.marks),
         )),
@@ -503,7 +504,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
             let capturing = (1..=targets.len()).contains(&index);
             readiness.set_visible(capturing);
             if capturing {
-                let m = motion.borrow();
+                let m = motion.lock().unwrap();
                 let (ready, message) = match &m.live {
                     Some(Live::Infrared(camera)) => {
                         match measure(camera, changed.get(), index, &samples.borrow()) {
@@ -569,7 +570,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
                             "default"
                         };
                         hint.set_text(&format!(
-                            "{message}\nSave center only uses the {ranges} movement ranges."
+                            "{message}\nRetake the selected point or keep the {ranges} ranges and save just your center."
                         ));
                         crate::debug_log::record(format_args!(
                             "calibration_review retry_point={point} reason={message}"
@@ -585,11 +586,11 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
                     format!("{index} / 5 · {name}")
                 });
                 hint.set_text(if index == 1 {
-                    "Alignment saved. Face forward naturally."
+                    "Face forward naturally. Hold still until the dot fills."
                 } else if index == 4 {
-                    "A small upward nod is enough. Keep your face in view."
+                    "Lift your chin slightly. Keep your face in view."
                 } else {
-                    "Turn comfortably toward the dot and hold still."
+                    "Point your nose toward the dot and hold still."
                 });
             }
         })
@@ -615,7 +616,7 @@ pub fn wizard(parent: &gtk::ApplicationWindow, motion: Rc<RefCell<Motion>>, stat
     let current = stage.clone();
     next.connect_clicked(move |_| {
         let index = current.get();
-        let mut m = motion.borrow_mut();
+        let mut m = motion.lock().unwrap();
         let Some(Live::Infrared(camera)) = &mut m.live else {
             hint.set_text("Tracker disconnected. Cancel and reconnect.");
             return;

@@ -200,7 +200,7 @@ fn configure(root: &Path, game: Game, action: Action, binary: &Path) -> io::Resu
             let next = fs::read(binary)?;
             if fs::read_to_string(&file)? != reg {
                 return Err(Error::other(
-                    "Game settings changed. Reopen Games and try again.",
+                    "Game settings changed. Reopen game setup and try again.",
                 ));
             }
             return replace_file(&dll, &previous, &next, &lock, timestamp);
@@ -305,8 +305,7 @@ fn game_for(root: &Path, selection: Game) -> io::Result<String> {
 }
 
 pub fn button(parent: &gtk::ApplicationWindow) -> gtk::Button {
-    let button = gtk::Button::with_label("Games");
-    button.add_css_class("games");
+    let button = gtk::Button::with_label("Set up game…");
     let weak = parent.downgrade();
     button.connect_clicked(move |_| {
         if let Some(parent) = weak.upgrade() {
@@ -463,7 +462,7 @@ impl Setup {
                         self.hint.set_text(&format!("A new Headway receiver is available for {name}. Exit the game before updating. Your previous receiver stays backed up."));
                         self.update.set_visible(true);
                     } else {
-                        self.hint.set_text(&format!("Headway is selected for {name}. Start output before launching the game. To undo, exit the game and restore the previous TrackIR path."));
+                        self.hint.set_text(&format!("Headway is selected for {name}. Start tracking before launching the game. To undo, exit the game and restore the previous TrackIR path."));
                     }
                     self.confirm.set_label("Restore previous receiver");
                 }
@@ -486,7 +485,7 @@ fn setup_dialog(parent: &gtk::ApplicationWindow, preferred: Option<u32>) {
     dialog.set_titlebar(Some(&gtk::HeaderBar::new()));
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.add_css_class("body");
-    panel.append(&crate::text("Steam · Proton", "heading"));
+    panel.append(&crate::text("TrackIR for Steam games", "heading"));
     let games = available_games();
     let labels: Vec<_> = games.iter().map(|g| g.label()).collect();
     let menu = gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
@@ -592,7 +591,7 @@ fn setup_dialog(parent: &gtk::ApplicationWindow, preferred: Option<u32>) {
                         if let Some(b) = button.upgrade() { b.set_visible(false); }
                     }
                     message.set_text(match op {
-                        Action::Install => "Receiver installed. Start output, launch the game and check for “Game connected”. Reopen Games to undo.",
+                        Action::Install => "Receiver installed. Start tracking, launch the game and check for “Game connected”. Reopen game setup to undo.",
                         Action::Update => "Receiver updated. With output running, launch the game and check for “Game connected”.",
                         Action::Restore => "Previous receiver restored.",
                     });

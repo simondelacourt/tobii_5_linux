@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<PropertyList>
+  <meta>
+    <file-type>FlightGear add-on metadata</file-type>
+    <format-version type="int">1</format-version>
+  </meta>
+  <addon>
+    <identifier>io.github.simondelacourt.headway</identifier>
+    <name>Headway</name>
+    <version>0.1.0</version>
+    <short-description>Local head tracking for the pilot view</short-description>
+    <license><designation>GPL-3.0-only</designation></license>
+  </addon>
+</PropertyList>

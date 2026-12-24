@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<PropertyList>
+  <generic>
+    <output>
+      <binary_mode>true</binary_mode>
+      <binary_footer>none</binary_footer>
+      <byte_order>host</byte_order>
+      <record_length>60</record_length>
+      <chunk><name>heading-offset-deg</name><type>double</type><node>/sim/current-view/heading-offset-deg</node></chunk>
+      <chunk><name>pitch-offset-deg</name><type>double</type><node>/sim/current-view/pitch-offset-deg</node></chunk>
+      <chunk><name>roll-offset-deg</name><type>double</type><node>/sim/current-view/roll-offset-deg</node></chunk>
+      <chunk><name>x-offset-m</name><type>double</type><node>/sim/current-view/x-offset-m</node></chunk>
+      <chunk><name>y-offset-m</name><type>double</type><node>/sim/current-view/y-offset-m</node></chunk>
+      <chunk><name>z-offset-m</name><type>double</type><node>/sim/current-view/z-offset-m</node></chunk>
+      <chunk><name>sequence</name><type>int</type><node>/headway/sequence</node></chunk>
+    <chunk><name>fps</name><type>double</type><node>/sim/frame-rate</node></chunk>
+    </output>
+  </generic>
+</PropertyList>

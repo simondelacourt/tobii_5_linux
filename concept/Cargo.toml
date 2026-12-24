@@ -1,6 +1,6 @@
 [package]
 name = "headway"
-version = "0.1.0-rc.5"
+version = "0.1.0-rc.6"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -9,6 +9,12 @@ publish = false
 head-camera = { path = "../camera" }
 head-motion = { path = ".." }
 gtk = { package = "gtk4", version = "0.10" }
+gstreamer = "0.24"
+gstreamer-app = "0.24"
+ashpd = { version = "0.12.3", default-features = false, features = ["async-std"] }
 
 [profile.dev]
 debug = 0
+
+[dev-dependencies]
+ort = {version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"]}

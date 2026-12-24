@@ -2,7 +2,13 @@
 
 The Linux joystick probe uses [evdev 0.13.2](https://crates.io/crates/evdev/0.13.2) under MIT or Apache-2.0 for Rust access to Linux uinput. It needs no separate native library. See Cargo.lock for transitive dependencies. The experimental Zig build lives in a separate checkout. The following credits describe the work behind our research.
 
+## Tracking stability
+
+Thanks to **njmill and the tobii-linux contributors** for documenting their [tracking consistency investigation](https://github.com/njmill/tobii-linux/blob/main/docs/integrations/tracking-consistency.md) and [head-position experiments](https://github.com/njmill/tobii-linux/blob/main/docs/integrations/head-position-estimator.md) ([Apache-2.0](https://github.com/njmill/tobii-linux/blob/main/LICENSE)). Their findings about repeated measurements, elapsed-time filtering and apparent depth changes during nods informed Headway’s Rust implementation. Headway’s adaptive crop and same-image comparisons were developed from our own IR measurements. No upstream capture files, personal calibration or Python runtime are included.
+
 ## Native infrared input
+
+- For the diagnostic eye overlay, Headway implements the eye position fields described in [Aetherall and the tobiifree contributors’ XDS layout](https://github.com/Aetherall/tobiifree/blob/main/driver/src/tobiifree_core.zig#L1050-L1100) and the [TobiiArgus decoder](https://github.com/Ridoc/Tobii5-for-OpenTrack-Linux/blob/deeb856d542e4c4d31bbf066462c514a71d89d0c/driver/src/tobiifree_core.zig#L1207-L1324). Both are credited below under GPLv3. Headway reads the display area for diagnostics. The app does not set it.
 
 - On 2026-12-18 we adapted the USB session, subscriptions and image decoder from [njmill and the tobii-linux contributors](https://github.com/njmill/tobii-linux/blob/4f3c94f09dc82d900e105f39e1fde34ad0fc3c17/tools/app/tobii-ttp-mux.c) to Rust in `camera/src/usb.rs`. This version reads images in memory and omits recording and display configuration. [Apache-2.0 licence](camera/LICENSE-ttp).
 - [YuNet 2023mar](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet), copyright 2020 Shiqi Yu, [MIT notice](camera/models/LICENSE). Included unchanged as `camera/models/yunet.onnx` from `face_detection_yunet_2023mar.onnx` on 2026-12-18. SHA-256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`.
@@ -67,3 +73,15 @@ licence byte for byte.
 
 Upstream documents prior binary analysis. Headway used published source and
 original synthetic tests. We did not download or inspect proprietary binaries.
+
+## Optional research comparisons
+
+The ignored Rust test in `concept/src/cockpit/model_check.rs` evaluates separately supplied ONNX models. No comparison weights ship with Headway. We used the following sources for model input conventions and output interpretation.
+
+- [cpppy’s MobileNetV2 Hopenet variant](https://github.com/cpppy/HeadPoseEstimation/blob/main/deploy/head_pose_est_api.py), based on [Ruiz et al., Hopenet](https://github.com/natanielruiz/deep-head-pose). The 112-pixel model uses 60 bins per axis.
+- [Zhou and Gregson, WHENet](https://github.com/Ascend-Research/HeadPoseEstimation-WHENet), [PINTO0309’s v1.0.4 ONNX export](https://github.com/PINTO0309/HeadPoseEstimation-WHENet-yolov4-onnx-openvino/releases/tag/v1.0.4) and [inference example](https://github.com/PINTO0309/HeadPoseEstimation-WHENet-yolov4-onnx-openvino/blob/main/demo_video.py). The graph includes normalization and returns yaw, roll, pitch.
+- [Hempel et al., 6DRepNet](https://github.com/thohemp/6DRepNet), [LiteRT model and rotation convention](https://huggingface.co/litert-community/6DRepNet-HeadPose-LiteRT), [mlboydaisuke’s ONNX conversion](https://huggingface.co/mlboydaisuke/6DRepNet-HeadPose-OpenVINO). Headway decodes the six outputs in Rust.
+
+## Configurable inference
+
+Headway uses [Tencent ncnn 20261020](https://github.com/Tencent/ncnn/releases/tag/20261020) for optional Vulkan inference. The test bundle includes the Linux ncnn shared library and [its licence and third-party notices](https://github.com/Tencent/ncnn/blob/20261020/LICENSE.txt). The build uses [pnnx](https://github.com/pnnx/pnnx) to convert the MediaPipe model credited above, then translates three channel-padding operations to ncnn Padding. The optional local hybrid experiment uses the WHENet export credited above. Release builds exclude WHENet weights.

@@ -1,9 +1,13 @@
 use crate::Image;
-use ort::{session::Session, value::Tensor};
+use ort::{session::Session, value::TensorRef};
 use std::io::{self, Error};
 const SIZE: usize = 640;
 
-pub struct Detector(Session);
+pub struct Detector {
+    session: Session,
+    pixels: Vec<f32>,
+    dimensions: [usize; 2],
+}
 #[derive(Debug, Clone, Copy)]
 pub struct Face {
     pub confidence: f32,
@@ -19,10 +23,20 @@ impl Detector {
             .map_err(|e| Error::other(e.to_string()))?
             .commit_from_memory(include_bytes!("../models/yunet.onnx"))
             .map_err(Error::other)?;
-        Ok(Self(session))
+        Ok(Self {
+            session,
+            pixels: vec![0.; SIZE * SIZE * 3],
+            dimensions: [0; 2],
+        })
     }
     pub fn detect(&mut self, frame: &Image) -> io::Result<Option<Face>> {
-        let mut pixels = vec![0f32; SIZE * SIZE * 3];
+        // The letterbox stays black until the input dimensions change. Refill
+        // just the image rectangle in each plane, without copying its padding.
+        let pixels = &mut self.pixels;
+        if self.dimensions != [frame.width, frame.height] {
+            self.dimensions = [frame.width, frame.height];
+            pixels.fill(0.);
+        }
         let x0 = (SIZE - frame.width.min(SIZE)) / 2;
         let y0 = (SIZE - frame.height.min(SIZE)) / 2;
         for (y, row) in frame
@@ -38,11 +52,16 @@ impl Detector {
             {
                 *dest = v.into();
             }
+            let end = begin + frame.width.min(SIZE);
+            pixels.copy_within(begin..end, begin + SIZE * SIZE);
+            pixels.copy_within(begin..end, begin + 2 * SIZE * SIZE);
         }
-        pixels.copy_within(0..SIZE * SIZE, SIZE * SIZE);
-        pixels.copy_within(0..SIZE * SIZE, 2 * SIZE * SIZE);
-        let tensor = Tensor::from_array(([1, 3, SIZE, SIZE], pixels)).map_err(Error::other)?;
-        let results = self.0.run(ort::inputs![tensor]).map_err(Error::other)?;
+        let tensor = TensorRef::from_array_view(([1, 3, SIZE, SIZE], pixels.as_slice()))
+            .map_err(Error::other)?;
+        let results = self
+            .session
+            .run(ort::inputs![tensor])
+            .map_err(Error::other)?;
         let mut best = None;
         let mut confidence = 0.4;
         for stride in [8, 16, 32] {

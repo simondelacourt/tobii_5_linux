@@ -1,14 +1,19 @@
 mod capture;
+mod cockpit;
 mod debug_log;
+mod eye_overlay;
 mod game_output;
 mod games;
 mod infrared;
 mod live;
 mod motion;
 mod placement;
+mod support;
 use game_output::Mode;
-use motion::Motion;
+mod engine;
+use engine::Shared;
 use std::time::Duration;
+mod processing;
 mod profiles;
 use profiles::{PRESETS, Profile, Profiles};
 use std::cell::RefCell;
@@ -170,10 +175,10 @@ fn build(app: &gtk::Application) {
         window.present();
         return;
     }
-    build_window(app, Rc::new(RefCell::new(Motion::default())));
+    build_window(app, Shared::default());
 }
 
-fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
+fn build_window(app: &gtk::Application, motion: Shared) {
     let provider = gtk::CssProvider::new();
     provider.load_from_data(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
@@ -186,7 +191,7 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         .title("Headway")
         .icon_name(APP_ID)
         .default_width(866)
-        .default_height(704)
+        .default_height(626)
         .build();
     let bar = gtk::HeaderBar::new();
     let title = gtk::Box::new(Horizontal, 8);
@@ -194,23 +199,49 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     logo.set_pixel_size(28);
     title.append(&logo);
     title.append(&text("Headway", "strong"));
-    bar.set_title_widget(Some(&title));
-    let badge = text("Idle", "badge");
-    bar.pack_start(&badge);
-    bar.pack_end(&games::button(&win));
+    bar.pack_start(&title);
+    let brand = title;
+    let pages = gtk::Stack::new();
+    pages.set_hhomogeneous(false);
+    pages.set_vhomogeneous(false);
+    let nav = gtk::StackSwitcher::builder().stack(&pages).build();
+    nav.add_css_class("navigation");
+    // Keep the titlebar's minimum width independent of the tabs. On small
+    // displays the same pages are selected below the header instead.
+    let header_tabs = gtk::ScrolledWindow::builder()
+        .child(&nav)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .build();
+    bar.set_title_widget(Some(&header_tabs));
     win.set_titlebar(Some(&bar));
-    let body = gtk::Box::new(Vertical, 10);
+    let body = gtk::Box::new(Vertical, 16);
     body.add_css_class("body");
     let scroll = gtk::ScrolledWindow::builder()
         .child(&body)
         .hscrollbar_policy(gtk::PolicyType::External)
         .build();
-    win.set_child(Some(&scroll));
+    let root = gtk::Box::new(Vertical, 0);
+    let compact = gtk::StackSwitcher::builder()
+        .stack(&pages)
+        .visible(false)
+        .build();
+    compact.add_css_class("navigation");
+    root.append(&compact);
+    scroll.set_vexpand(true);
+    root.append(&scroll);
+    win.set_child(Some(&root));
     let top = row();
     let title = gtk::Box::new(Vertical, 4);
     title.set_hexpand(true);
-    title.append(&text("Head movement", "title"));
-    let subtitle = text("Select Use tracker to start head tracking.", "muted");
+    let state = text("Tracker off", "title");
+    state.set_wrap(true);
+    title.append(&state);
+    let subtitle = text(
+        "Face forward and start tracking before launching your game.",
+        "muted",
+    );
     subtitle.set_wrap(true);
     title.append(&subtitle);
     top.append(&title);
@@ -251,46 +282,46 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             save_as(&parent, items.clone(), names.clone(), dropdown.clone());
         }
     });
-    top.append(&group);
+    let primary = row();
+    primary.set_valign(gtk::Align::Center);
+    top.append(&primary);
     body.append(&top);
     let preview = gtk::Box::new(Vertical, 0);
     preview.add_css_class("preview");
     preview.set_overflow(gtk::Overflow::Hidden);
     let area = gtk::DrawingArea::builder()
-        .content_height(236)
+        .content_height(260)
         .hexpand(true)
         .build();
 
     let view = gtk::Stack::new();
-    let ir = gtk::Picture::new();
-    ir.set_can_shrink(true);
+    let ir = eye_overlay::View::new();
     view.set_vhomogeneous(false);
     view.set_hhomogeneous(false);
-    ir.set_size_request(-1, 236);
     view.add_named(&area, Some("head"));
-    view.add_named(&ir, Some("ir"));
+    view.add_named(&ir.widget, Some("ir"));
     preview.append(&view);
     let ir_toggle = gtk::ToggleButton::with_label("Show IR");
     ir_toggle.set_visible(false);
     let actions = row();
     actions.add_css_class("actions");
-    let state = text("Tracker off", "on");
-    state.set_wrap(true);
-    motion.borrow_mut().mode = Mode::load();
+
+    motion.lock().unwrap().mode = Mode::load();
     debug_log::record(format_args!(
         "session_started version={} saved_mode={}",
         env!("CARGO_PKG_VERSION"),
-        motion.borrow().mode.log_name()
+        motion.lock().unwrap().mode.log_name()
     ));
     win.connect_is_active_notify(|win| {
         debug_log::record(format_args!("window_focus active={}", win.is_active()));
     });
-    let modes = gtk::Box::new(Vertical, 6);
-    modes.add_css_class("actions");
+    let modes = panel();
     let output_heading = row();
-    let output_label = text("Game output", "strong");
+    let output_label = text("Game output", "heading");
     output_label.set_hexpand(true);
     output_heading.append(&output_label);
+    let games = games::button(&win);
+    let mode_controls = row();
     let copy_log = gtk::Button::with_label("Copy debug log");
     copy_log.set_tooltip_text(Some(&debug_log::path().to_string_lossy()));
     copy_log.connect_clicked(|button| match debug_log::read() {
@@ -303,35 +334,52 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             button.set_tooltip_text(Some(&error.to_string()));
         }
     });
-    output_heading.append(&copy_log);
+
     modes.append(&output_heading);
     let trackir = gtk::CheckButton::with_label("TrackIR");
     let native = gtk::CheckButton::with_label("Native Tobii (experimental)");
     native.set_group(Some(&trackir));
-    match motion.borrow().mode {
+    let flight = gtk::CheckButton::with_label("FlightGear");
+    flight.set_group(Some(&trackir));
+    match motion.lock().unwrap().mode {
         Mode::TrackIr => trackir.set_active(true),
         Mode::NativeTobii => native.set_active(true),
+        Mode::FlightGear => flight.set_active(true),
     }
     // Keep radio navigation out of the main window's focus chain. A
     // mode change requires opening the selector while output is stopped.
     let selector = gtk::MenuButton::new();
     selector.set_halign(gtk::Align::Start);
-    selector.set_label(motion.borrow().mode.label());
+    selector.set_label(motion.lock().unwrap().mode.label());
     let choices = gtk::Box::new(Vertical, 8);
     choices.add_css_class("output-choices");
     choices.append(&trackir);
     choices.append(&native);
+    choices.append(&flight);
     let menu = gtk::Popover::new();
     menu.set_child(Some(&choices));
     selector.set_popover(Some(&menu));
-    modes.append(&selector);
+    mode_controls.append(&selector);
     let mode_hint = text("", "muted");
     mode_hint.set_wrap(true);
     modes.append(&mode_hint);
-    let native_setup = gtk::Button::with_label("Set up Native Tobii…");
+    let native_setup = gtk::Button::with_label("Steam setup…");
     native_setup.set_halign(gtk::Align::Start);
     native_setup.set_visible(native.is_active());
-    modes.append(&native_setup);
+    games.set_visible(trackir.is_active());
+    let flight_setup = gtk::Button::with_label("FlightGear setup…");
+    flight_setup.set_visible(flight.is_active());
+    let parent = win.downgrade();
+    flight_setup.connect_clicked(move |_| {
+        if let Some(win) = parent.upgrade() {
+            game_output::flight_setup(&win);
+        }
+    });
+    mode_controls.append(&flight_setup);
+    mode_controls.append(&games);
+    mode_controls.append(&native_setup);
+    output_heading.append(&mode_controls);
+    let game_setup = games.clone();
     let weak = win.downgrade();
     native_setup.connect_clicked(move |_| {
         if let Some(win) = weak.upgrade() {
@@ -339,9 +387,15 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         }
     });
     let pause = gtk::ToggleButton::with_label("Pause");
-    for (button, mode) in [(&trackir, Mode::TrackIr), (&native, Mode::NativeTobii)] {
+    for (button, mode) in [
+        (&trackir, Mode::TrackIr),
+        (&native, Mode::NativeTobii),
+        (&flight, Mode::FlightGear),
+    ] {
         let motion = motion.clone();
         let setup = native_setup.clone();
+        let fg = flight_setup.clone();
+        let games = game_setup.clone();
         let menu = menu.downgrade();
         let selector = selector.downgrade();
         let pause = pause.clone();
@@ -352,41 +406,48 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             let (Some(menu), Some(selector)) = (menu.upgrade(), selector.upgrade()) else {
                 return;
             };
-            if !menu.is_visible()
-                || pause.is_active()
-                || motion.borrow().sender.is_some()
-                || motion.borrow().mode == mode
-            {
+            if !menu.is_visible() || pause.is_active() {
                 return;
             }
-            motion.borrow_mut().select_mode(mode);
+            {
+                let mut m = motion.lock().unwrap();
+                if m.sender.is_some() || m.mode == mode {
+                    return;
+                }
+                m.select_mode(mode);
+            }
             selector.set_label(mode.label());
             setup.set_visible(mode == Mode::NativeTobii);
+            fg.set_visible(mode == Mode::FlightGear);
+            games.set_visible(mode == Mode::TrackIr);
             menu.popdown();
         });
     }
-    let output = gtk::Button::with_label("Start output");
-    output.set_sensitive(false);
-    output.add_css_class("accent");
-    output.set_tooltip_text(Some(
-        "Select Games to set up a receiver. Start output before launching the game.",
+    let worker = engine::Worker::spawn(&motion).expect("start motion processing");
+    let wake = worker.thread();
+    let tracking = gtk::Button::with_label("Start tracking");
+    tracking.add_css_class("accent");
+    tracking.set_tooltip_text(Some(
+        "Start the tracker and send movement to your game. Stop tracking to release the camera.",
     ));
-    state.set_hexpand(true);
-    let center = button("Recenter", "find-location-symbolic");
-    pause.set_width_request(95);
-    actions.append(&state);
+    let stop_preview = gtk::Button::with_label("Stop preview");
+    stop_preview.set_visible(false);
+    primary.append(&stop_preview);
+    primary.append(&pause);
+    primary.append(&tracking);
+    let center = gtk::Button::with_label("Recenter");
+    center.set_width_request(106);
+    let tools = row();
+    tools.set_spacing(8);
+    tools.append(&ir_toggle);
+    tools.append(&center);
 
-    actions.append(&ir_toggle);
-    actions.append(&center);
-    actions.append(&pause);
-    actions.append(&output);
+    group.set_hexpand(true);
+    actions.append(&group);
+    actions.append(&tools);
     preview.append(&actions);
     body.append(&preview);
-    body.append(&modes);
-    let lower = row();
-    lower.set_spacing(14);
     let settings = panel();
-    settings.set_hexpand(true);
     let heading = row();
     let label = text("Sensitivity", "heading");
     label.set_hexpand(true);
@@ -395,41 +456,23 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     status.set_xalign(1.);
     heading.append(&status);
     settings.append(&heading);
+    let advanced = gtk::Expander::new(Some("Advanced movement"));
+    let more = gtk::Box::new(Vertical, 10);
+    more.set_margin_top(10);
+    advanced.set_child(Some(&more));
     let device = panel();
-    device.set_width_request(225);
-    device.append(&text("Tobii Eye Tracker 5", "heading"));
-    let tracker = gtk::DrawingArea::builder().content_height(48).build();
-    tracker.set_draw_func(|_, c, w, _| {
-        let w = w as f64;
-        c.set_line_cap(gtk::cairo::LineCap::Round);
-        for (height, shade) in [(23., 0.36), (21., 0.05)] {
-            c.set_line_width(height);
-            c.set_source_rgb(shade, shade + 0.01, shade + 0.025);
-            c.move_to(15., 24.);
-            c.line_to(w - 15., 24.);
-            c.stroke().unwrap();
-        }
-        for x in [24., w * 0.5, w - 24.] {
-            c.set_source_rgb(0.15, 0.18, 0.23);
-            c.arc(x, 24., 7., 0., std::f64::consts::TAU);
-            c.fill().unwrap();
-            c.set_source_rgb(0.02, 0.03, 0.04);
-            c.arc(x, 24., 5., 0., std::f64::consts::TAU);
-            c.fill().unwrap();
-            c.set_source_rgb(0.89, 0.34, 0.31);
-            c.arc(x - 1., 23., 1.7, 0., std::f64::consts::TAU);
-            c.fill().unwrap();
-        }
-    });
-    device.append(&tracker);
-    let tracker_input = gtk::Button::with_label("Use tracker");
-    tracker_input.set_tooltip_text(Some(
-        "Start or stop tracking. Camera images stay in memory.",
-    ));
-    device.append(&tracker_input);
-    let hint = text("Calibration is optional.", "muted");
+    device.append(&text("Centering", "heading"));
+    let cockpit = cockpit::button(&win, &motion, &wake);
+    tools.prepend(&cockpit);
+    let fallback = text("Using fallback processing · See diagnostics", "muted");
+    fallback.set_visible(false);
+    body.append(&fallback);
+    let hint = text(
+        "Automatic centering is on by default. Calibrate only if you need custom movement ranges.",
+        "muted",
+    );
     hint.set_wrap(true);
-    hint.set_max_width_chars(28);
+    hint.set_max_width_chars(70);
     device.append(&hint);
     let calibrate = button("Calibrate", "view-fullscreen-symbolic");
     let saved = gtk::CheckButton::with_label("Use saved calibration");
@@ -439,13 +482,15 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     let tracker_motion = motion.clone();
     let saved_hint = hint.clone();
     let on_saved = saved.connect_toggled(move |button| {
-        let mut m = tracker_motion.borrow_mut();
-        let Some(live::Live::Infrared(camera)) = &mut m.live else {
+        let mut m = tracker_motion.lock().unwrap();
+        if m.sender.is_some() {
             return;
-        };
+        }
         match placement::Calibration::select_saved(button.is_active()) {
             Ok(choice) => {
-                camera.select(choice);
+                if let Some(live::Live::Infrared(camera)) = &mut m.live {
+                    camera.select(choice);
+                }
                 m.reset_response();
                 saved_hint.set_text(if choice.is_some() {
                     "Saved calibration active."
@@ -458,17 +503,24 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             }
         }
     });
+    calibrate.set_halign(gtk::Align::Start);
     device.append(&calibrate);
+    let cal_lock = text("Stop tracking to calibrate.", "muted");
+    cal_lock.set_wrap(true);
+    device.append(&cal_lock);
     let m = motion.clone();
     let weak = win.downgrade();
     let m_for_wizard = m.clone();
     let cal_status = hint.clone();
-    calibrate.set_sensitive(false);
+    let calibration_wake = wake.clone();
     let cal_button = calibrate.clone();
     calibrate.connect_clicked(move |_| {
         if let Some(win) = weak.upgrade() {
-            let mut m = m.borrow_mut();
-            m.stop("calibration");
+            let mut m = m.lock().unwrap();
+            m.cancel_recenter();
+            if m.sender.is_some() || !m.ensure_input(&calibration_wake) {
+                return;
+            }
             drop(m);
             placement::wizard(&win, m_for_wizard.clone(), hint.clone())
         }
@@ -512,7 +564,11 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         track.append(&range);
         track.append(&value);
         r.append(&track);
-        settings.append(&r);
+        if i == 2 || i == 3 {
+            more.append(&r);
+        } else {
+            settings.append(&r);
+        }
         let (a, profiles, status, syncing, pending) = (
             area.clone(),
             profiles.clone(),
@@ -579,9 +635,11 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         direction.append(&toggle);
         switches.push(toggle);
     }
-    settings.append(&direction);
-    let spatial = gtk::CheckButton::with_label("Head position and roll");
-    spatial.set_tooltip_text(Some("Experimental. Track leaning and head tilt. Use Recenter while facing forward. Requires the updated game receiver."));
+    more.append(&direction);
+    let spatial = gtk::CheckButton::with_label("Cockpit lean");
+    spatial.set_tooltip_text(Some(
+        "Lean left, right, up or forward. Recenter while sitting comfortably.",
+    ));
     spatial.set_active(profiles.borrow().spatial);
     let spatial_profiles = profiles.clone();
     let message = status.clone();
@@ -593,14 +651,59 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             persist(&prefs, &message);
         }
     });
-    settings.append(&spatial);
+    let rotation = gtk::CheckButton::with_label("Head roll");
+    rotation.set_active(profiles.borrow().roll);
+    let list = profiles.clone();
+    let message = status.clone();
+    rotation.connect_toggled(move |b| {
+        let mut prefs = list.borrow_mut();
+        prefs.roll = b.is_active();
+        if writable {
+            persist(&prefs, &message);
+        }
+    });
+    let axes = crate::row();
+    axes.append(&spatial);
+    axes.append(&rotation);
+    more.append(&axes);
     let spatial_status = text("", "muted");
     spatial_status.set_wrap(true);
     spatial_status.set_visible(false);
-    settings.append(&spatial_status);
-    lower.append(&settings);
-    lower.append(&device);
-    body.append(&lower);
+    more.append(&spatial_status);
+    settings.append(&advanced);
+    let options = gtk::Box::new(Vertical, 14);
+    let changed = Rc::new(Cell::new(false));
+    let (processing, lock_note) = processing::panel(changed.clone());
+    options.append(&lock_note);
+    options.append(&processing);
+    let (support_panel, support_status) = support::panel();
+    options.append(&support_panel);
+    options.append(&device);
+    let diagnostics = gtk::Expander::new(Some("Diagnostics"));
+    diagnostics.set_child(Some(&copy_log));
+    copy_log.set_halign(gtk::Align::Start);
+    copy_log.set_margin_top(8);
+    options.append(&diagnostics);
+    pages.add_titled(&modes, Some("tracking"), "Tracking");
+    pages.add_titled(&settings, Some("movement"), "Movement");
+    pages.add_titled(&options, Some("settings"), "Settings");
+    body.append(&pages);
+    let adjustment = scroll.vadjustment();
+    let drawing = area.clone();
+    let save_action = save.clone();
+    pages.connect_visible_child_name_notify(move |s| {
+        let page = s.visible_child_name();
+        preview.set_visible(page.as_deref() != Some("settings"));
+        save_action.set_visible(page.as_deref() == Some("movement"));
+        drawing.set_content_height(if page.as_deref() == Some("movement") {
+            160
+        } else {
+            260
+        });
+        adjustment.set_value(0.);
+    });
+    save.set_visible(false);
+
     let (items, save_status, save_timer) = (profiles.clone(), status.clone(), pending.clone());
     profile.connect_selected_notify(move |g| {
         let i = g.selected() as usize;
@@ -635,7 +738,7 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         if let Some(id) = source.take() {
             id.remove();
         }
-        let mut m = m.borrow_mut();
+        let mut m = m.lock().unwrap();
         m.stop("window-closed");
         debug_log::record(format_args!("session_closed"));
         m.live = None;
@@ -647,16 +750,24 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         glib::Propagation::Proceed
     });
     // The viewport reports logical pixels, independent of display density.
-    let responsive_badge = badge.clone();
+    let processing_controls = processing.clone();
     let reflow = Rc::new(move |width: f64| {
         let orientation = |cutoff| if width < cutoff { Vertical } else { Horizontal };
-        lower.set_orientation(orientation(760.));
-        top.set_orientation(orientation(680.));
-        // Reserve room for names even when the current preset is short.
-        profile.set_width_request(if width < 490. { -1 } else { 280 });
-        profile.set_hexpand(width < 680.);
-        actions.set_orientation(orientation(680.));
-        responsive_badge.set_visible(width >= 520.);
+        top.set_orientation(orientation(610.));
+        output_heading.set_orientation(orientation(545.));
+        mode_controls.set_orientation(orientation(410.));
+        processing.set_orientation(orientation(670.));
+        header_tabs.set_visible(width >= 565.);
+        compact.set_visible(width < 565.);
+        brand.set_visible(width >= 300.);
+        processing.set_homogeneous(width >= 670.);
+        profile.set_width_request(if width < 490. { -1 } else { 275 });
+        profile.set_hexpand(width < 830.);
+        group.set_orientation(orientation(415.));
+        actions.set_orientation(orientation(850.));
+        tools.set_orientation(orientation(475.));
+        primary.set_orientation(orientation(355.));
+        direction.set_orientation(orientation(420.));
         for line in &slider_rows {
             line.set_orientation(orientation(435.));
         }
@@ -670,50 +781,41 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     });
     let m = motion.clone();
     area.set_draw_func(move |_, c, w, h| {
-        let m = m.borrow();
-        scene::draw(c, w, h, m.last, m.extra)
+        let (last, extra) = {
+            let m = m.lock().unwrap();
+            (m.last, m.extra)
+        };
+        scene::draw(c, w, h, last, extra)
     });
     let m = motion.clone();
-    center.clone().connect_clicked(move |_| {
-        let mut m = m.borrow_mut();
-        m.reset_response();
-        if let Some(live) = &mut m.live {
-            live.recenter();
-        }
-    });
+    center.connect_clicked(move |_| m.lock().unwrap().toggle_recenter());
     let m = motion.clone();
     let pause_input = pause.clone();
-    tracker_input.connect_clicked(move |_| {
+    stop_preview.connect_clicked(move |_| {
         pause_input.set_active(false);
-        let mut m = m.borrow_mut();
-        m.stop("tracker-toggle");
-        m.error = None;
-        if m.live.take().is_none() {
-            match live::Live::open() {
-                Ok(source) => {
-                    debug_log::record(format_args!("tracker_started"));
-                    m.live = Some(source);
-                }
-                Err(error) => {
-                    debug_log::record(format_args!("tracker_start_failed error={error}"));
-                    m.error = Some(error.to_string());
-                }
-            }
-        } else {
-            debug_log::record(format_args!("tracker_stopped"));
+        let mut m = m.lock().unwrap();
+        if m.sender.is_none() {
+            m.stop_tracking("preview-closed");
         }
     });
+    let pause_input = pause.clone();
     let m = motion.clone();
     let parent = win.downgrade();
-    output.connect_clicked(move |_| {
-        let mut m = m.borrow_mut();
+    tracking.connect_clicked(move |_| {
+        let mut m = m.lock().unwrap();
         m.error = None;
         if m.sender.is_some() {
-            m.stop("stop-button");
+            m.stop_tracking("stop-button");
+            drop(m);
+            pause_input.set_active(false);
         } else {
+            let from_preview = m.live.is_some();
+            if !m.ensure_input(&wake) {
+                return;
+            }
             let mode = m.mode;
             let result = match mode {
-                Mode::TrackIr => m.start_output(None),
+                Mode::TrackIr | Mode::FlightGear => m.start_output(None),
                 Mode::NativeTobii => (|| {
                     let win = parent
                         .upgrade()
@@ -736,6 +838,9 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
                         "output_start_failed mode={} error={error}",
                         mode.log_name()
                     ));
+                    if !from_preview {
+                        m.stop_tracking("output-start-failed");
+                    }
                     m.error = Some(error.to_string());
                 }
             }
@@ -743,7 +848,11 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
     });
     let m = motion.clone();
     pause.connect_toggled(move |b| {
-        let m = m.borrow();
+        let mut m = m.lock().unwrap();
+        m.settings.paused = b.is_active();
+        if b.is_active() {
+            m.cancel_recenter();
+        }
         debug_log::record(format_args!(
             "pause_changed paused={} mode={} output_active={}",
             b.is_active(),
@@ -753,97 +862,143 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
         b.set_label(if b.is_active() { "Resume" } else { "Pause" });
     });
 
-    // Keep sending stationary poses even while GTK skips drawing or is minimized.
+    // GTK copies only the most recent result. Release the lock before GTK callbacks or drawing.
+    let mut last_session = None;
+    let mut last_camera = None;
+    let mut previous = None;
     timer.set(Some(glib::timeout_add_local(
         Duration::from_millis(16),
         move || {
-            let mut m = motion.borrow_mut();
-            let previous = (m.last, m.extra);
+            let _keep_alive = &worker;
             let values = profiles.borrow();
             let profile = &values.items[values.selected];
             let paused = pause.is_active();
-            let label = match m.tick(profile.values, profile.invert, paused, values.spatial) {
-                Ok(label) => label,
-                Err(e) => {
-                    debug_log::record(format_args!("tracking_or_output_error error={e}"));
-                    m.stop("tracking-or-output-error");
-                    m.live = None;
-                    m.last = head_motion::Pose::default();
-                    m.extra = None;
-                    m.error = Some(e.to_string());
-                    "Tracker off".into()
-                }
+            let tab = pages.visible_child_name();
+            let configuring = tab.as_deref() == Some("settings");
+            let show_ir = ir_toggle.is_active() && !configuring;
+            let mut m = motion.lock().unwrap();
+            m.settings = engine::Settings {
+                values: profile.values,
+                invert: profile.invert,
+                paused,
+                spatial: values.spatial,
+                roll: values.roll,
             };
-            if (m.last, m.extra) != previous {
-                area.queue_draw();
-            }
             let live = m.live.is_some();
             let sending = m.sender.is_some();
-
+            let (last, extra, mode) = (m.last, m.extra, m.mode);
+            let (connected, was_connected) = (m.game_connected, m.was_connected);
+            let error = m.error.clone();
+            let label = m.label.clone();
+            let has_depth=matches!(&m.live,Some(live::Live::Infrared(c)) if c.lean.depth_available());
+            let support_message=match &m.live {
+                Some(live::Live::Infrared(c))=>c.support.as_ref().map(|s|s.status),
+                _=>None,
+            };
+            let fallback_active = matches!(&m.live, Some(live::Live::Infrared(c))
+                if c.fallback.load(std::sync::atomic::Ordering::Relaxed));
+            let recenter = m.recenter_status();
+            let (using_saved, centering, frame) = match &mut m.live {
+                Some(live::Live::Infrared(c)) => (
+                    Some(c.using_saved),
+                    c.centering(),
+                    if show_ir { c.preview.take() } else { None },
+                ),
+                _ => (None, false, None),
+            };
+            drop(m);
+            if previous != Some((last, extra)) {
+                previous = Some((last, extra));
+                area.queue_draw();
+            }
+            if last_session != Some((live, sending)) {
+                last_session = Some((live, sending));
+                processing_controls.set_sensitive(!live);
+                support_panel.set_sensitive(!live);
+                lock_note.set_visible(live);
+                lock_note.set_text(if sending {
+                    "Stop tracking to change processor, strategy or camera."
+                } else {
+                    "Stop the preview to change processor, strategy or camera."
+                });
+                if !sending && paused { pause.set_active(false); }
+                pause.set_visible(sending);
+                center.set_visible(live);
+                stop_preview.set_visible(live && !sending);
+                if sending {
+                    tracking.remove_css_class("accent");
+                    tracking.set_label("Stop tracking");
+                } else {
+                    tracking.add_css_class("accent");
+                    tracking.set_label("Start tracking");
+                }
+            }
+            if support_status.text()!=support_message.unwrap_or_default(){
+                support_status.set_text(support_message.unwrap_or_default());
+                support_status.set_visible(support_message.is_some());
+            }
+            fallback.set_visible(fallback_active);
+            let camera = using_saved.is_some();
             let locked = sending || paused;
             if locked && menu.is_visible() {
                 menu.popdown();
             }
             selector.set_sensitive(!locked);
             // The chosen mode is authoritative, even after focus changes.
-            let active = match m.mode {
+            let active = match mode {
                 Mode::TrackIr => &trackir,
                 Mode::NativeTobii => &native,
+                Mode::FlightGear=>&flight,
             };
             if !menu.is_visible() && !active.is_active() {
                 active.set_active(true);
             }
             let help = if sending {
-                "Stop output to change mode."
+                "Stop tracking to change how Headway connects."
             } else if paused {
-                "Resume to change mode."
+                "Resume tracking to change the connection."
+            } else if mode==Mode::FlightGear {
+                "Tobii only. Send directly to the FlightGear pilot view using the Headway add-on."
+            } else if mode == Mode::TrackIr {
+                "For games with TrackIR support. Set up the receiver once per game."
             } else {
-                ""
+                "For games with built-in Tobii support. Add the Steam launch option once."
             };
             if mode_hint.text() != help {
                 mode_hint.set_text(help);
             }
-            mode_hint.set_visible(locked);
-            let message = m.error.as_deref().unwrap_or(&label);
+            let message = if error.is_some() {
+                "Tracking needs attention"
+            } else if !live {
+                "Tracker off"
+            } else if !sending && label == "Tracking" {
+                "Preview only"
+            } else {
+                &label
+            };
             if state.text() != message {
                 state.set_text(message);
-                state.set_css_classes(&[if m.error.is_some() {
+                state.set_css_classes(&["title", if error.is_some() {
                     "error"
                 } else if paused {
                     "muted"
                 } else {
-                    "on"
+                    "strong"
                 }]);
             }
-            let set_button = |b: &gtk::Button, txt: &str| {
-                if b.label().as_deref() != Some(txt) {
-                    b.set_label(txt);
-                }
-            };
-            set_button(
-                &output,
-                if sending {
-                    "Stop output"
-                } else {
-                    "Start output"
-                },
-            );
-            set_button(
-                &tracker_input,
-                if live { "Stop tracker" } else { "Use tracker" },
-            );
-            center.set_sensitive(match &m.live {
-                Some(live::Live::Infrared(c)) => c.stable_center().is_some(),
-                _ => live,
-            });
+            center.set_sensitive(live && !paused);
+            let name = if recenter.pending() { "Cancel" } else { "Recenter" };
+            if center.label().as_deref() != Some(name) {
+                center.set_label(name);
+            }
             pause.set_sensitive(live);
-
-            let camera = matches!(m.live, Some(live::Live::Infrared(_)));
-            spatial_status.set_visible(values.spatial);
-            if values.spatial {
-                let message = match m.extra {
+            spatial_status.set_visible(values.spatial || values.roll);
+            if values.spatial || values.roll {
+                let message = match extra {
                     Some((roll, [x, y, z])) => {
-                        format!("Roll {roll:.0}° · X {x:.0}  Y {y:.0}  Z {z:.0} mm (est.)")
+                        if values.spatial && !has_depth {
+                            format!("X {x:.0}  Y {y:.0} mm · Depth off (no eye reference) · Roll {roll:.0}°")
+                        }else {format!("Roll {roll:.0}° · X {x:.0}  Y {y:.0}  Z {z:.0} mm (est.)")}
                     }
                     None if !camera => {
                         "Use the Tobii camera to track leaning and tilt.".to_string()
@@ -859,68 +1014,80 @@ fn build_window(app: &gtk::Application, motion: Rc<RefCell<Motion>>) {
             if !camera {
                 ir_toggle.set_active(false);
             }
-            let show = camera && ir_toggle.is_active();
+            let show = camera && show_ir;
             if show {
-                if let Some(live::Live::Infrared(c)) = &mut m.live
-                    && let Some(image) = c.image.take()
-                {
-                    ir.set_paintable(Some(&infrared::texture(&image)));
+                if let Some(frame) = frame {
+                    ir.update(&frame);
                 }
-            } else if ir.paintable().is_some() {
-                ir.set_paintable(None::<&gdk::Paintable>);
+            } else {
+                ir.clear();
             }
             let page = if show { "ir" } else { "head" };
             if view.visible_child_name().as_deref() != Some(page) {
                 view.set_visible_child_name(page);
                 ir_toggle.set_label(if show { "Show head" } else { "Show IR" });
             }
-            let source_label = if camera {
-                "Infrared"
-            } else if live {
-                "UDP input"
-            } else {
-                "Idle"
-            };
-            if badge.text() != source_label {
-                badge.set_text(source_label);
-                cal_button.set_sensitive(camera);
-                saved.set_visible(camera && placement::Calibration::load().is_some());
-                cal_status.set_text(match &m.live {
-                    Some(live::Live::Infrared(c)) if c.using_saved => "Saved calibration active.",
-                    Some(live::Live::Infrared(_)) => "Automatic centering · Symmetric turns",
-                    _ => "Calibration is optional.",
+            // The chosen strategy determines which saved calibration applies.
+            // Read the file only on a session change or a settings edit.
+            if changed.replace(false) || last_camera != Some((live, camera)) {
+                last_camera = Some((live, camera));
+                saved.set_visible((!live || camera) && placement::Calibration::load().is_some());
+                let enabled = using_saved.unwrap_or_else(|| placement::Calibration::enabled().is_some());
+                saved.block_signal(&on_saved);
+                saved.set_active(enabled);
+                saved.unblock_signal(&on_saved);
+                cal_status.set_text(if enabled {
+                    "Saved calibration active."
+                } else {
+                    "Headway centers automatically. Calibrate only if you need custom movement ranges."
                 });
             }
-            let centering = matches!(&m.live, Some(live::Live::Infrared(c)) if c.centering());
-            if let Some(live::Live::Infrared(c)) = &m.live {
-                if c.using_saved {
+            cal_button.set_sensitive(!locked && (!live || camera));
+            cal_lock.set_visible(camera && locked);
+            if let Some(enabled) = using_saved {
+                if enabled {
                     saved.set_visible(true);
                 }
-                if saved.is_active() != c.using_saved {
+                if saved.is_active() != enabled {
                     saved.block_signal(&on_saved);
-                    saved.set_active(c.using_saved);
+                    saved.set_active(enabled);
                     saved.unblock_signal(&on_saved);
                 }
             }
             saved.set_sensitive(!sending);
-            output.set_sensitive(sending || (live && !paused && !centering));
-            let guidance = if centering {
+
+            let guidance = if let Some(error) = error.as_deref() {
+                error
+            } else if let Some(message) = recenter.feedback() {
+                message
+            } else if configuring {
+                "Processor and strategy changes save automatically. Each strategy has its own calibration."
+            } else if paused {
+                "Resume when you’re ready to track again."
+            } else if centering {
                 "Face forward and hold still. For an off-center tracker, select Recenter."
-            } else if sending && !paused && !m.game_connected {
-                if m.was_connected {
+            } else if camera && label == "Looking for face" {
+                "Face the tracker and keep both eyes in view."
+            } else if sending && !connected {
+                if was_connected {
                     "Game not responding. Return to the game to resume tracking."
                 } else {
-                    match m.mode {
-                        Mode::TrackIr => "Open Games for setup, or launch your configured game.",
+                    match mode {
+                        Mode::FlightGear => "Local UDP output on port 5548. FlightGear does not confirm receipt.",
+                        Mode::TrackIr => "Launch your game. For first use, open Tracking → Set up game.",
                         Mode::NativeTobii => "Launch your game with the Native Tobii Steam option.",
                     }
                 }
+            } else if sending && connected {
+                "Headway is sending your movement to the game."
+            } else if tab.as_deref() == Some("movement") {
+                "Test changes in Cockpit. Custom profiles save automatically."
             } else if camera {
-                "Select Recenter if your seating position changes."
+                "Local preview only. Start tracking to send movement to your game."
             } else if live {
                 "Face forward, then select Recenter."
             } else {
-                "Select Use tracker to start head tracking."
+                "Face forward and start tracking before launching your game."
             };
             if subtitle.text() != guidance {
                 subtitle.set_text(guidance);

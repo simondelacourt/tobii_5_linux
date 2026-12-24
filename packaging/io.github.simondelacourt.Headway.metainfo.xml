@@ -13,6 +13,9 @@
   <url type="homepage">https://github.com/simondelacourt/tobii_5_linux</url>
   <provides><binary>headway</binary></provides>
   <releases>
+    <release version="0.1.0-rc.6" date="2026-12-24" type="development">
+      <description><p>Try your settings in a fullscreen cockpit, choose CPU or Vulkan processing and send head movement directly to FlightGear. Faster turns now use adaptive smoothing.</p></description>
+    </release>
     <release version="0.1.0-rc.5" date="2026-12-20" type="development">
       <description><p>Start tracking with automatic centering and symmetric turns. Switch back to saved calibration at any time with output stopped.</p></description>
     </release>

@@ -10,9 +10,13 @@ Keep the familiar movement of Tobii Extended View on Windows as a reference. Tes
 
 Flathub is the planned home for installation and updates. Download **Headway.flatpak** and its checksum from [GitHub Releases](https://github.com/simondelacourt/tobii_5_linux/releases) and follow the [installation instructions](docs/RELEASING.md#test-a-bundle). Previews from individual branches are available as temporary [Actions artifacts](https://github.com/simondelacourt/tobii_5_linux/actions).
 
+## FlightGear
+
+Choose **Tracking → Game output → FlightGear** and export the add-on from **FlightGear setup…**. Follow the [pilot view setup](flightgear/README.md) for native or Flatpak FlightGear. Try the fullscreen cockpit first to tune your settings without launching a game.
+
 ## Proton bridge experiment
 
-The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. Development builds with a **Games** button include [opt-in setup for individual Proton games](concept/README.md#game-output). The first release candidate lacks this feature.
+The [Rust bridge](bridge/README.md) delivered synthetic yaw and pitch to a test client under Proton without OpenTrack. The sender runs on Linux. Only a source-built receiver DLL runs inside the client. Development builds with a **Set up game…** button include [opt-in setup for individual Proton games](concept/README.md#game-output). The first release candidate lacks this feature.
 
 ## Test camera movement
 
